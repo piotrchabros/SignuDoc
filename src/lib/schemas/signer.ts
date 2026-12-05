@@ -55,6 +55,9 @@ export const draftSignerSchema = z.object({
   // What the signature means, for Part 11 envelopes. Null clears it, and
   // leaving it out keeps the one already saved.
   signatureMeaning: z.enum(signatureMeanings).nullable().optional(),
+  // The company signer this signer was added from, whose saved name and
+  // email are used in place of the ones sent. Null or left out: none.
+  companySignerId: idSchema.nullable().optional(),
 });
 
 export const signerListSchema = z
@@ -133,6 +136,7 @@ export const replaceSignersResponseSchema = z.object({
   redirectPath: z.string().trim().min(1),
   signers: z.array(
     z.object({
+      companySignerId: z.string().nullable().optional(),
       email: emailSchema,
       id: idSchema,
       hasAccessCode: z.boolean(),

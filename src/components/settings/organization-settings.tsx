@@ -6,6 +6,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { FieldShell, ShellButton } from "@/components/shared/form-shell";
 import { ApiKeysPanel } from "@/components/settings/api-keys-panel";
 import { BrandingPanel } from "@/components/settings/branding-panel";
+import { CompanySignersPanel } from "@/components/settings/company-signers-panel";
 import { EmbeddingPanel } from "@/components/settings/embedding-panel";
 import { Part11Panel } from "@/components/settings/part11-panel";
 import { PeoplePanel } from "@/components/settings/people-panel";
@@ -597,6 +598,8 @@ export function OrganizationSettings({
         {!values.hosted ? <PeoplePanel part11Mode={values.part11Mode} /> : null}
 
         {!values.hosted ? <TeamsPanel /> : null}
+
+        {!values.hosted ? <CompanySignersPanel /> : null}
 
         {!values.hosted ? (
           <SecurityPanel

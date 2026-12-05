@@ -8,6 +8,16 @@ release says when it does.
 
 ## [Unreleased]
 
+### Added
+
+- Several files in one envelope. Up to 10 files, each up to 20 MB and 20 MB in all, are joined into one PDF in the order given. A PDF with form fields may lose them when joined with other files; a single file is kept as it is.
+- Word documents (`.docx`, `.doc`, `.odt`, `.rtf`) turned into PDF through a Gotenberg server, set with `GOTENBERG_URL`. Without it only PDFs are accepted. `docker compose up -d gotenberg` starts one locally. See [docs/self-hosting.md](docs/self-hosting.md).
+- Import from Google Drive. Set `GOOGLE_CLIENT_ID`, `GOOGLE_API_KEY` and `GOOGLE_APP_ID` to show the button; the app is given only the files picked. See [docs/self-hosting.md](docs/self-hosting.md).
+- Contacts, an address book for each person, with name and email suggestions when adding signers. Teammates see each other's contacts read-only. See [docs/teams.md](docs/teams.md).
+- Company signers. An administrator adds people in Settings who can sign for the company, and can make one the default, who is added as the last signer on each new envelope made in the web app.
+
+This release changes the database: it adds the tables `staged_uploads`, `address_book_contacts` and `company_signers`, and a column on `signers`. The migrations run on their own, and an older version of the app runs on the migrated database.
+
 ## [0.9.0] - 2026-11-22
 
 People can now work as a team, seeing the envelopes their teammates send,

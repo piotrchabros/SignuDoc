@@ -32,9 +32,16 @@ async function issueFakeToken(options: {
   };
 }
 
-function authorize(body: unknown, userId = USER_ID) {
+const WORD_ENV = { GOTENBERG_URL: "http://gotenberg.test:3000" };
+
+function authorize(
+  body: unknown,
+  userId = USER_ID,
+  env: Record<string, string | undefined> = {},
+) {
   return authorizeDirectUpload({
     body,
+    env,
     issueToken: issueFakeToken,
     request: new Request("https://sign.example.com/api/uploads", {
       method: "POST",
@@ -113,5 +120,60 @@ test("multipart uploads and other event types are refused", async () => {
     { type: "blob.generate-presigned-url", payload: { pathname: 42 } },
   ]) {
     await assert.rejects(authorize(body), DirectUploadRequestError);
+  }
+});
+
+function delegationOf(response: Awaited<ReturnType<typeof authorize>>) {
+  assert.ok("presignedUrlPayload" in response);
+
+  return JSON.parse(
+    Buffer.from(
+      response.presignedUrlPayload.delegationToken.split(".")[0]!,
+      "base64url",
+    ).toString(),
+  );
+}
+
+test("Word documents can be uploaded only when this install converts them", async () => {
+  const wordKey = UPLOAD_KEY.replace(/\.pdf$/, ".docx");
+
+  await assert.rejects(
+    authorize(generateUrlEvent(wordKey)),
+    (error: unknown) =>
+      error instanceof DirectUploadRequestError &&
+      error.message === "This file type can't be uploaded.",
+  );
+
+  const response = await authorize(
+    generateUrlEvent(wordKey),
+    USER_ID,
+    WORD_ENV,
+  );
+
+  assert.deepEqual(delegationOf(response).allowedContentTypes, [
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ]);
+});
+
+test("each kind of document may only be labelled as that kind", async () => {
+  const expected: Record<string, string[]> = {
+    doc: ["application/msword"],
+    odt: ["application/vnd.oasis.opendocument.text"],
+    pdf: ["application/pdf"],
+    rtf: ["application/rtf", "text/rtf"],
+  };
+
+  for (const [extension, contentTypes] of Object.entries(expected)) {
+    const response = await authorize(
+      generateUrlEvent(UPLOAD_KEY.replace(/\.pdf$/, `.${extension}`)),
+      USER_ID,
+      WORD_ENV,
+    );
+
+    assert.deepEqual(
+      delegationOf(response).allowedContentTypes,
+      contentTypes,
+      extension,
+    );
   }
 });

@@ -9,23 +9,37 @@ import { getDisplayedPageGeometry } from "./pdf-page-geometry.ts";
 const PDF_MAGIC_HEADER = "%PDF-";
 
 const PDF_IMPORT_ERROR_MESSAGES = {
+  conversion_failed:
+    "We couldn't convert this document to PDF. Save it as a PDF and upload that.",
+  conversion_unavailable:
+    "Word documents can't be converted on this install. Upload a PDF instead.",
   encrypted_pdf:
     "This PDF is password-protected or encrypted. Please upload an unlocked PDF.",
   invalid_type: "Only PDF files are supported. Please upload a valid PDF.",
+  merged_too_large:
+    "Together these files are over the 20 MB limit. Remove a file or upload smaller ones.",
   too_large: "This file exceeds the 20 MB limit.",
+  too_many_files: "You can combine up to 10 files in one envelope.",
   too_many_pages: `This PDF has more than ${String(MAX_PDF_PAGES)} pages. Split it into smaller documents.`,
   unreadable_pdf: "We couldn't read this PDF. Please upload a valid file.",
+  unsupported_type:
+    "Upload a PDF or a Word document (.doc, .docx, .odt, .rtf).",
   unsupported_variant:
     "This PDF uses an unsupported format. Please export it as a standard PDF.",
   upload_failed: "Upload failed. Please try again.",
 } as const;
 
 export const pdfImportFailureCodes = [
+  "conversion_failed",
+  "conversion_unavailable",
   "encrypted_pdf",
   "invalid_type",
+  "merged_too_large",
   "too_large",
+  "too_many_files",
   "too_many_pages",
   "unreadable_pdf",
+  "unsupported_type",
   "unsupported_variant",
   "upload_failed",
 ] as const;

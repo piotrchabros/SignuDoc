@@ -17,6 +17,10 @@ import {
 import { createEmailService, type EmailService } from "./services/email.ts";
 import { recordSystemAuditEvent } from "./services/system-audit.ts";
 import { readStoredSettings } from "./settings.ts";
+import {
+  deleteExpiredStagedUploads,
+  STAGED_UPLOAD_TTL_SECONDS,
+} from "./staged-uploads.ts";
 import { type EnvSource, isHostedMode, resolveAppUrl } from "./utils/env.ts";
 
 const DAY_IN_SECONDS = 24 * 60 * 60;
@@ -68,6 +72,8 @@ export type RetentionSweepSummary = {
   /** Trips to a signing provider ended because nobody came back. */
   providerSigningSessionsEnded: number;
   ranAt: number;
+  /** Staged files no draft was made from within a day. */
+  stagedUploadsDeleted: number;
 };
 
 /** How long before deletion a sender is told, and the shortest notice. */
@@ -1224,6 +1230,7 @@ export async function runRetentionSweep({
     pendingFileDeletionsDone: 0,
     providerSigningSessionsEnded: 0,
     ranAt: now,
+    stagedUploadsDeleted: 0,
   };
 
   summary.pendingFileDeletionsDone = await deletePendingFiles(
@@ -1235,6 +1242,11 @@ export async function runRetentionSweep({
     await deleteExpiredRecipientDownloadTokens(now, database);
   summary.providerSigningSessionsEnded = await endAbandonedProviderSessions(
     now,
+    database,
+    storageService,
+  );
+  summary.stagedUploadsDeleted = await deleteExpiredStagedUploads(
+    now - STAGED_UPLOAD_TTL_SECONDS,
     database,
     storageService,
   );

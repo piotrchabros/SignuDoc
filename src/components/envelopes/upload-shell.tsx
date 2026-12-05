@@ -1,6 +1,6 @@
 "use client";
 
-import { FileTextIcon, UploadIcon } from "lucide-react";
+import { CloudDownloadIcon, UploadIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,40 +11,64 @@ import {
   type ChangeEvent,
   type DragEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
+import {
+  SourceFileList,
+  type SourceFileItem,
+} from "@/components/envelopes/source-file-list";
 import { FieldShell, ShellButton } from "@/components/shared/form-shell";
 import { PageHeader } from "@/components/shared/page-header";
 import { StepIndicator } from "@/components/shared/step-indicator";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import type { UploadCapabilities } from "@/lib/document-integrations";
 import { cacheDraftPdfBlob } from "@/lib/draft-pdf-cache";
+import {
+  driveMimeTypesFor,
+  pickDriveFiles,
+  requestDriveAccessToken,
+  type PickedDriveFile,
+} from "@/lib/google-drive-picker";
 import {
   renderPdfThumbnail,
   uploadEnvelopeThumbnail,
 } from "@/lib/pdf-thumbnail";
-import {
-  describePdfPreviewFailure,
-  PREVIEW_UNAVAILABLE_MESSAGE,
-} from "@/lib/pdf-preview-error";
+import { describePdfPreviewFailure } from "@/lib/pdf-preview-error";
 import { assertPdfPreviewRenderable } from "@/lib/pdfjs-client";
 import { type CreateEnvelopeResponse } from "@/lib/schemas/envelope";
+import type { StagedSourceFile } from "@/lib/schemas/upload";
+import type { SourceDocumentFormat } from "@/lib/types/domain";
 
 const envelopeSteps = ["Upload", "Signers", "Place fields", "Review"];
-const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
+// envelopeTitleSchema's limit.
+const MAX_TITLE_LENGTH = 160;
+const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
+// What requestDriveAccessToken rejects with when the person closes Google's
+// sign-in window: they changed their mind, so nothing is shown.
+const DRIVE_POPUP_CLOSED_MESSAGE = "The Google sign-in window was closed.";
 
-type UploadErrorCode = "invalid-type" | "preview-unavailable" | "too-large";
-
-type UploadSummary = {
-  file: File;
-  fileName: string;
-  sizeLabel: string;
-};
-
-const errorMessageMap: Record<UploadErrorCode, string> = {
-  "invalid-type": "Only PDF files are supported. Please upload a valid PDF.",
-  "preview-unavailable": PREVIEW_UNAVAILABLE_MESSAGE,
-  "too-large": "This file exceeds the 20 MB limit.",
+// The same as SOURCE_CONTENT_TYPES and extensionFor in
+// src/lib/services/source-document.ts, which is server code. A direct
+// upload must be labelled with the first type there, and its key must end
+// in the extension, or Blob and the app refuse it.
+const formatUploadDetails: Record<
+  SourceDocumentFormat,
+  { contentType: string; extension: string }
+> = {
+  doc: { contentType: "application/msword", extension: ".doc" },
+  docx: {
+    contentType:
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    extension: ".docx",
+  },
+  odt: {
+    contentType: "application/vnd.oasis.opendocument.text",
+    extension: ".odt",
+  },
+  pdf: { contentType: "application/pdf", extension: ".pdf" },
+  rtf: { contentType: "application/rtf", extension: ".rtf" },
 };
 
 const knownTitleSuggestions: Record<string, string> = {
@@ -53,19 +77,28 @@ const knownTitleSuggestions: Record<string, string> = {
   "vendor-agreement-two-signer.pdf": "Vendor agreement - two signer flow",
 };
 
-function formatFileSize(sizeInBytes: number) {
-  const sizeInMegabytes = sizeInBytes / (1024 * 1024);
+/** A chosen file, with what this page needs to upload it and use it. */
+type ShellSourceItem = SourceFileItem & {
+  /** Bumped on each retry, so an older upload's answer is ignored. */
+  attempt: number;
+  driveFileId: string | null;
+  file: File | null;
+  uploadKey: string | null;
+};
 
-  if (sizeInMegabytes >= 1) {
-    return `${sizeInMegabytes.toFixed(1)} MB`;
-  }
-
-  return `${Math.max(1, Math.round(sizeInBytes / 1024))} KB`;
-}
+type StageResult =
+  | {
+      error: null;
+      staged: Pick<
+        StagedSourceFile,
+        "filename" | "format" | "sizeBytes" | "uploadKey"
+      > & { pageCount: number | null };
+    }
+  | { error: string; staged: null };
 
 function makeTitleSuggestion(fileName: string) {
   return fileName
-    .replace(/\.pdf$/i, "")
+    .replace(/\.(pdf|docx?|odt|rtf)$/i, "")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/[_-]+/g, " ")
     .replace(/\s+/g, " ")
@@ -83,43 +116,176 @@ function getTitleSuggestion(fileName: string): string {
   return makeTitleSuggestion(fileName);
 }
 
-function isClientVisiblePdf(file: File): boolean {
-  const normalizedName = file.name.toLowerCase();
+// The same rule as formatFromFilename in source-document.ts.
+function formatFromFilename(fileName: string): SourceDocumentFormat | null {
+  const extension = /\.([a-z0-9]+)$/i.exec(fileName.trim())?.[1]?.toLowerCase();
 
-  return (
-    normalizedName.endsWith(".pdf") &&
-    (file.type.length === 0 || file.type === "application/pdf")
+  switch (extension) {
+    case "doc":
+    case "docx":
+    case "odt":
+    case "pdf":
+    case "rtf":
+      return extension;
+    default:
+      return null;
+  }
+}
+
+function acceptsWord(acceptedFormats: SourceDocumentFormat[]) {
+  return acceptedFormats.some((format) => format !== "pdf");
+}
+
+function formatLimit(bytes: number) {
+  return `${Math.round(bytes / (1024 * 1024))} MB`;
+}
+
+async function parseResponse<T>(
+  response: Response,
+): Promise<{ data: T | null; error: string | null }> {
+  const payload = (await response.json().catch(() => null)) as
+    { error?: string } | T | null;
+
+  if (!response.ok) {
+    return {
+      data: null,
+      error:
+        payload && typeof payload === "object" && "error" in payload
+          ? (payload.error ?? GENERIC_ERROR_MESSAGE)
+          : GENERIC_ERROR_MESSAGE,
+    };
+  }
+
+  return {
+    data: payload as T,
+    error: null,
+  };
+}
+
+async function stageThroughApp(
+  request: Promise<Response>,
+): Promise<StageResult> {
+  const { data, error } = await parseResponse<StagedSourceFile>(await request);
+
+  if (!data || error) {
+    return { error: error ?? GENERIC_ERROR_MESSAGE, staged: null };
+  }
+
+  return { error: null, staged: data };
+}
+
+// On Vercel Blob the file goes straight to storage with a signed URL from
+// /api/uploads, and the app checks it (and converts it) when the draft is
+// made. The Blob SDK is loaded only when used.
+async function stageDirectUpload(input: {
+  file: File;
+  format: SourceDocumentFormat;
+  uploadPrefix: string;
+}): Promise<StageResult> {
+  const { uploadPresigned } = await import("@vercel/blob/client");
+  const { contentType, extension } = formatUploadDetails[input.format];
+  const uploadKey = `${input.uploadPrefix}${crypto.randomUUID()}${extension}`;
+
+  await uploadPresigned(uploadKey, input.file, {
+    access: "private",
+    contentType,
+    handleUploadUrl: "/api/uploads",
+  });
+
+  return {
+    error: null,
+    staged: {
+      filename: input.file.name,
+      format: input.format,
+      pageCount: null,
+      sizeBytes: input.file.size,
+      uploadKey,
+    },
+  };
+}
+
+function stageDeviceFile(
+  file: File,
+  format: SourceDocumentFormat,
+  directUploadPrefix: string | null,
+): Promise<StageResult> {
+  if (directUploadPrefix) {
+    return stageDirectUpload({
+      file,
+      format,
+      uploadPrefix: directUploadPrefix,
+    });
+  }
+
+  const formData = new FormData();
+
+  formData.append("file", file);
+
+  return stageThroughApp(
+    fetch("/api/uploads/files", { body: formData, method: "POST" }),
   );
+}
+
+function stageDriveFile(
+  fileId: string,
+  accessToken: string,
+): Promise<StageResult> {
+  return stageThroughApp(
+    fetch("/api/uploads/google-drive", {
+      body: JSON.stringify({ accessToken, fileId }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    }),
+  );
+}
+
+function moveItem<T extends { id: string }>(
+  items: T[],
+  id: string,
+  offset: -1 | 1,
+): T[] {
+  const index = items.findIndex((item) => item.id === id);
+  const target = index + offset;
+
+  if (index < 0 || target < 0 || target >= items.length) {
+    return items;
+  }
+
+  const next = [...items];
+  [next[index], next[target]] = [next[target]!, next[index]!];
+
+  return next;
 }
 
 function UploadShellLayout({
   canContinue,
+  children,
   errorMessage,
+  hint,
   isBusy,
   isDragActive,
   isSubmitting = false,
+  onContinue,
   onDropzoneKeyDown,
   onOpenFilePicker,
-  onRemoveFile,
   onTitleChange,
-  onContinue,
-  previewUrl,
-  summary,
   title,
+  titleError,
 }: {
   canContinue: boolean;
+  /** The chosen files and the Google Drive button, under the dropzone. */
+  children: ReactNode;
   errorMessage: string | null;
+  hint: string;
   isBusy: boolean;
   isDragActive: boolean;
   isSubmitting?: boolean;
   onContinue?: () => void;
   onDropzoneKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   onOpenFilePicker: () => void;
-  onRemoveFile: () => void;
   onTitleChange: (event: ChangeEvent<HTMLInputElement>) => void;
-  previewUrl: string | null;
-  summary: UploadSummary | null;
   title: string;
+  titleError?: string;
 }) {
   const dropzoneClasses = isBusy
     ? "border-(--accent) bg-(--accent-softer)"
@@ -150,6 +316,7 @@ function UploadShellLayout({
       >
         <div className="space-y-6">
           <FieldShell
+            error={titleError}
             label="Envelope title"
             onChange={onTitleChange}
             placeholder="e.g., NDA - Client Bravo"
@@ -165,9 +332,6 @@ function UploadShellLayout({
               dropzoneClasses,
             )}
             onClick={onOpenFilePicker}
-            onDragLeave={isBusy ? undefined : () => undefined}
-            onDragOver={undefined}
-            onDrop={undefined}
             onKeyDown={onDropzoneKeyDown}
             role="button"
             tabIndex={0}
@@ -184,10 +348,11 @@ function UploadShellLayout({
                   </div>
                   <div className="space-y-1.5">
                     <p className="text-lg font-bold tracking-[-0.02em] text-(--fg)">
-                      Uploading...
+                      Creating the draft...
                     </p>
                     <p className="text-sm leading-6 text-(--secondary)">
-                      Validating the PDF before you continue to signer setup.
+                      Preparing the document before you continue to signer
+                      setup.
                     </p>
                   </div>
                 </>
@@ -202,7 +367,7 @@ function UploadShellLayout({
                   </span>
                   <div className="space-y-1.5">
                     <p className="text-lg font-bold tracking-[-0.02em] text-(--fg)">
-                      Drag and drop your PDF here
+                      Drag and drop your documents here
                     </p>
                     <p className="text-sm text-(--secondary)">
                       or{" "}
@@ -212,7 +377,7 @@ function UploadShellLayout({
                     </p>
                   </div>
                   <p className="text-[0.8125rem] font-medium text-(--tertiary)">
-                    PDF only - 20 MB max
+                    {hint}
                   </p>
                 </>
               )}
@@ -230,41 +395,7 @@ function UploadShellLayout({
             </div>
           ) : null}
 
-          {summary ? (
-            <section className="well flex items-center gap-4 p-3.5 pr-4">
-              <span className="flex h-[4.5rem] w-14 shrink-0 items-center justify-center">
-                {previewUrl ? (
-                  // A blob: URL drawn in this browser from the chosen file.
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    alt=""
-                    className="max-h-full max-w-full rounded-[0.375rem] bg-white shadow-[0_1px_2px_rgba(28,29,43,0.08),0_4px_10px_rgba(28,29,43,0.10)] ring-1 ring-[rgba(28,29,43,0.06)]"
-                    src={previewUrl}
-                  />
-                ) : (
-                  <span className="inline-flex size-11 items-center justify-center rounded-xl bg-white text-(--accent)">
-                    <FileTextIcon aria-hidden="true" className="size-5" />
-                  </span>
-                )}
-              </span>
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="truncate text-sm font-bold text-(--fg)">
-                  {summary.fileName}
-                </p>
-                <p className="text-[0.8125rem] text-(--tertiary)">
-                  {summary.sizeLabel}
-                </p>
-              </div>
-              <Button
-                onClick={onRemoveFile}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                Remove
-              </Button>
-            </section>
-          ) : null}
+          {children}
 
           <div className="flex justify-end">
             <ShellButton
@@ -281,193 +412,357 @@ function UploadShellLayout({
   );
 }
 
-// Sends the PDF straight to Vercel Blob with a signed URL from /api/uploads,
-// then tells the app where it is. The Blob SDK is loaded only when used.
-async function createDraftFromDirectUpload(input: {
-  file: File;
-  title: string;
-  uploadPrefix: string;
-}) {
-  const { uploadPresigned } = await import("@vercel/blob/client");
-  const uploadKey = `${input.uploadPrefix}${crypto.randomUUID()}.pdf`;
-
-  await uploadPresigned(uploadKey, input.file, {
-    access: "private",
-    contentType: "application/pdf",
-    handleUploadUrl: "/api/uploads",
-  });
-
-  return fetch("/api/envelopes", {
-    body: JSON.stringify({
-      filename: input.file.name,
-      title: input.title,
-      uploadKey,
-    }),
-    headers: { "content-type": "application/json" },
-    method: "POST",
-  });
-}
-
-async function createDraftFromForm(input: { file: File; title: string }) {
-  const formData = new FormData();
-
-  formData.append("file", input.file);
-  formData.append("title", input.title);
-
-  return fetch("/api/envelopes", {
-    body: formData,
-    method: "POST",
-  });
-}
-
 type UploadShellProps = {
-  /**
-   * Where this user's browser may upload directly, ending in a slash, or
-   * null when uploads go through the app.
-   */
-  directUploadPrefix?: string | null;
+  /** What this install accepts and where files go, read on the server. */
+  capabilities: UploadCapabilities;
 };
 
-export function UploadShell({ directUploadPrefix = null }: UploadShellProps) {
+export function UploadShell({ capabilities }: UploadShellProps) {
+  const {
+    acceptedFormats,
+    directUploadPrefix,
+    googleDrive,
+    maxFileBytes,
+    maxFiles,
+  } = capabilities;
   const router = useRouter();
-  const [title, setTitle] = useState("");
-  const [summary, setSummary] = useState<UploadSummary | null>(null);
+  // Null until the sender types one: until then the title follows the
+  // first file's name.
+  const [typedTitle, setTypedTitle] = useState<string | null>(null);
+  const [items, setItems] = useState<ShellSourceItem[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isCreatingDraft, setIsCreatingDraft] = useState(false);
-  const [autoFilledTitle, setAutoFilledTitle] = useState<string | null>(null);
+  const [isPickingFromDrive, setIsPickingFromDrive] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{
+    itemId: string;
+    url: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  // The first page of the chosen file as a small picture: shown beside the
-  // file name here, then saved as the envelope's dashboard thumbnail.
-  const thumbnailRef = useRef<Promise<Blob | null> | null>(null);
+  // The list as last drawn, for code that runs after a wait (the Drive
+  // picker) and must not count files from before it.
+  const itemsRef = useRef<ShellSourceItem[]>([]);
+  // The first page of the first file as a small picture: shown beside it
+  // here, then saved as the envelope's dashboard thumbnail. Only for a PDF
+  // from this device, which the browser can read.
+  const thumbnailRef = useRef<{
+    itemId: string;
+    picture: Promise<Blob | null>;
+  } | null>(null);
+
+  const firstItem = items[0] ?? null;
+  const thumbnailFile =
+    firstItem?.origin === "device" && firstItem.format === "pdf"
+      ? firstItem.file
+      : null;
+  const thumbnailItemId = thumbnailFile ? firstItem?.id : null;
+  const title =
+    typedTitle ?? (firstItem ? getTitleSuggestion(firstItem.filename) : "");
+  const trimmedTitle = title.trim();
+  const wordAccepted = acceptsWord(acceptedFormats);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   useEffect(() => {
     return () => {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
+      if (preview) {
+        URL.revokeObjectURL(preview.url);
       }
     };
-  }, [previewUrl]);
+  }, [preview]);
 
-  function startThumbnail(file: File | null) {
-    setPreviewUrl(null);
-
-    if (!file) {
-      thumbnailRef.current = null;
+  useEffect(() => {
+    if (!thumbnailFile || !thumbnailItemId) {
       return;
     }
 
-    const thumbnail = file
-      .arrayBuffer()
-      .then((buffer) => renderPdfThumbnail(new Uint8Array(buffer)))
-      .catch(() => null);
-
-    thumbnailRef.current = thumbnail;
-
-    void thumbnail.then((blob) => {
-      if (blob && thumbnailRef.current === thumbnail) {
-        setPreviewUrl(URL.createObjectURL(blob));
-      }
-    });
-  }
-
-  function resetSelection(clearTitle: boolean) {
-    startThumbnail(null);
-    setSummary(null);
-    setErrorMessage(null);
-    setIsCreatingDraft(false);
-
-    if (clearTitle) {
-      setTitle((currentTitle) =>
-        autoFilledTitle && currentTitle === autoFilledTitle ? "" : currentTitle,
-      );
-    }
-
-    setAutoFilledTitle(null);
-  }
-
-  async function parseResponse<T>(
-    response: Response,
-  ): Promise<{ data: T | null; error: string | null }> {
-    const payload = (await response.json().catch(() => null)) as
-      { error?: string } | T | null;
-
-    if (!response.ok) {
-      return {
-        data: null,
-        error:
-          payload && typeof payload === "object" && "error" in payload
-            ? (payload.error ?? "Something went wrong. Please try again.")
-            : "Something went wrong. Please try again.",
+    if (thumbnailRef.current?.itemId !== thumbnailItemId) {
+      thumbnailRef.current = {
+        itemId: thumbnailItemId,
+        picture: thumbnailFile
+          .arrayBuffer()
+          .then((buffer) => renderPdfThumbnail(new Uint8Array(buffer)))
+          .catch(() => null),
       };
     }
 
-    return {
-      data: payload as T,
-      error: null,
-    };
-  }
+    const { picture } = thumbnailRef.current;
+    let current = true;
 
-  function beginUpload(file: File) {
-    if (!isClientVisiblePdf(file)) {
-      setErrorMessage(errorMessageMap["invalid-type"]);
-      setSummary(null);
-      startThumbnail(null);
-      return;
-    }
-
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      setErrorMessage(errorMessageMap["too-large"]);
-      setSummary(null);
-      startThumbnail(null);
-      return;
-    }
-
-    startThumbnail(file);
-
-    const titleSuggestion = getTitleSuggestion(file.name);
-
-    setSummary({
-      file,
-      fileName: file.name,
-      sizeLabel: formatFileSize(file.size),
+    void picture.then((blob) => {
+      if (blob && current) {
+        setPreview({ itemId: thumbnailItemId, url: URL.createObjectURL(blob) });
+      }
     });
-    setErrorMessage(null);
 
-    if (title.trim().length === 0) {
-      setTitle(titleSuggestion);
-      setAutoFilledTitle(titleSuggestion);
+    return () => {
+      current = false;
+    };
+  }, [thumbnailFile, thumbnailItemId]);
+
+  function updateItem(
+    id: string,
+    attempt: number,
+    patch: Partial<ShellSourceItem>,
+  ) {
+    // A file removed, or retried, while it was uploading keeps its slot
+    // only if it is still the same attempt.
+    setItems((current) =>
+      current.map((item) =>
+        item.id === id && item.attempt === attempt
+          ? { ...item, ...patch }
+          : item,
+      ),
+    );
+  }
+
+  async function runUpload(item: ShellSourceItem, driveAccessToken?: string) {
+    let result: StageResult;
+
+    try {
+      if (item.origin === "google-drive" && item.driveFileId && googleDrive) {
+        const token =
+          driveAccessToken ??
+          (await requestDriveAccessToken(googleDrive.clientId));
+
+        result = await stageDriveFile(item.driveFileId, token);
+      } else if (item.file && item.format) {
+        result = await stageDeviceFile(
+          item.file,
+          item.format,
+          directUploadPrefix,
+        );
+      } else {
+        result = { error: GENERIC_ERROR_MESSAGE, staged: null };
+      }
+    } catch (error) {
+      console.error("Failed to upload a source file.", error);
+      result = {
+        error:
+          item.origin === "google-drive" && error instanceof Error
+            ? error.message
+            : "This file could not be uploaded. Please try again.",
+        staged: null,
+      };
+    }
+
+    if (result.staged) {
+      updateItem(item.id, item.attempt, {
+        error: null,
+        filename: result.staged.filename,
+        format: result.staged.format,
+        pageCount: result.staged.pageCount,
+        sizeBytes: result.staged.sizeBytes,
+        status: "ready",
+        uploadKey: result.staged.uploadKey,
+      });
+    } else {
+      updateItem(item.id, item.attempt, {
+        error: result.error,
+        status: "error",
+        uploadKey: null,
+      });
     }
   }
 
-  function handleFileSelection(file: File | null) {
+  function addItems(newItems: ShellSourceItem[], driveAccessToken?: string) {
+    if (newItems.length === 0) {
+      return;
+    }
+
+    setItems((current) => [...current, ...newItems]);
+    // A title cleared by hand follows the files again.
+    setTypedTitle((current) => (current?.trim() === "" ? null : current));
+
+    for (const item of newItems) {
+      void runUpload(item, driveAccessToken);
+    }
+  }
+
+  function tooManyFilesMessage() {
+    return `An envelope can have up to ${maxFiles} files. Remove one to add another.`;
+  }
+
+  function handleDeviceFiles(files: File[]) {
     setIsDragActive(false);
 
-    if (!file) {
+    if (files.length === 0 || isCreatingDraft) {
       return;
     }
 
-    beginUpload(file);
+    const room = maxFiles - itemsRef.current.length;
+    const accepted: ShellSourceItem[] = [];
+    const problems: string[] = [];
+
+    for (const file of files) {
+      const format = formatFromFilename(file.name);
+      const looksRight =
+        format !== null &&
+        acceptedFormats.includes(format) &&
+        (format !== "pdf" ||
+          file.type.length === 0 ||
+          file.type === "application/pdf");
+
+      if (!looksRight) {
+        problems.push(
+          wordAccepted
+            ? `${file.name} is not a PDF or Word document.`
+            : `${file.name} is not a PDF. Only PDF files are supported.`,
+        );
+        continue;
+      }
+
+      if (file.size > maxFileBytes) {
+        problems.push(
+          `${file.name} exceeds the ${formatLimit(maxFileBytes)} limit.`,
+        );
+        continue;
+      }
+
+      if (accepted.length >= room) {
+        problems.push(tooManyFilesMessage());
+        break;
+      }
+
+      accepted.push({
+        attempt: 0,
+        driveFileId: null,
+        error: null,
+        file,
+        filename: file.name,
+        format,
+        id: crypto.randomUUID(),
+        origin: "device",
+        pageCount: null,
+        sizeBytes: file.size,
+        status: "uploading",
+        uploadKey: null,
+      });
+    }
+
+    setErrorMessage(problems.length > 0 ? problems.join(" ") : null);
+    addItems(accepted);
+  }
+
+  function addDriveFiles(picked: PickedDriveFile[], accessToken: string) {
+    const room = maxFiles - itemsRef.current.length;
+    const accepted: ShellSourceItem[] = [];
+    const problems: string[] = [];
+
+    for (const file of picked) {
+      if (file.sizeBytes != null && file.sizeBytes > maxFileBytes) {
+        problems.push(
+          `${file.name} exceeds the ${formatLimit(maxFileBytes)} limit.`,
+        );
+        continue;
+      }
+
+      if (accepted.length >= room) {
+        problems.push(tooManyFilesMessage());
+        break;
+      }
+
+      accepted.push({
+        attempt: 0,
+        driveFileId: file.id,
+        error: null,
+        file: null,
+        filename: file.name,
+        format: null,
+        id: crypto.randomUUID(),
+        origin: "google-drive",
+        pageCount: null,
+        sizeBytes: file.sizeBytes,
+        status: "uploading",
+        uploadKey: null,
+      });
+    }
+
+    setErrorMessage(problems.length > 0 ? problems.join(" ") : null);
+    addItems(accepted, accessToken);
+  }
+
+  async function handleImportFromDrive() {
+    if (!googleDrive || isPickingFromDrive || isCreatingDraft) {
+      return;
+    }
+
+    const room = maxFiles - itemsRef.current.length;
+
+    if (room <= 0) {
+      setErrorMessage(tooManyFilesMessage());
+      return;
+    }
+
+    setIsPickingFromDrive(true);
+
+    try {
+      const token = await requestDriveAccessToken(googleDrive.clientId);
+      const picked = await pickDriveFiles({
+        apiKey: googleDrive.apiKey,
+        appId: googleDrive.appId,
+        maxFiles: room,
+        mimeTypes: driveMimeTypesFor(acceptedFormats),
+        token,
+      });
+
+      addDriveFiles(picked, token);
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error.message !== DRIVE_POPUP_CLOSED_MESSAGE
+      ) {
+        console.error("Failed to open Google Drive.", error);
+        setErrorMessage(
+          error instanceof Error
+            ? error.message
+            : "Google Drive could not be opened. Please try again.",
+        );
+      }
+    } finally {
+      setIsPickingFromDrive(false);
+    }
   }
 
   function handleInputChange(event: ChangeEvent<HTMLInputElement>) {
-    const selectedFile = event.target.files?.[0] ?? null;
-    handleFileSelection(selectedFile);
+    handleDeviceFiles(Array.from(event.target.files ?? []));
     event.target.value = "";
   }
 
-  function handleRemoveFile() {
-    resetSelection(true);
+  function handleRemove(id: string) {
+    setItems((current) => current.filter((item) => item.id !== id));
+    setErrorMessage(null);
+  }
+
+  function handleMove(id: string, offset: -1 | 1) {
+    setItems((current) => moveItem(current, id, offset));
+  }
+
+  function handleRetry(id: string) {
+    const item = itemsRef.current.find((candidate) => candidate.id === id);
+
+    if (!item) {
+      return;
+    }
+
+    const retried: ShellSourceItem = {
+      ...item,
+      attempt: item.attempt + 1,
+      error: null,
+      status: "uploading",
+      uploadKey: null,
+    };
+
+    setItems((current) =>
+      current.map((candidate) => (candidate.id === id ? retried : candidate)),
+    );
+    void runUpload(retried);
   }
 
   function handleTitleChange(event: ChangeEvent<HTMLInputElement>) {
-    const nextTitle = event.target.value;
-    setTitle(nextTitle);
-
-    if (autoFilledTitle && nextTitle !== autoFilledTitle) {
-      setAutoFilledTitle(null);
-    }
+    setTypedTitle(event.target.value);
   }
 
   function openFilePicker() {
@@ -485,62 +780,97 @@ export function UploadShell({ directUploadPrefix = null }: UploadShellProps) {
     }
   }
 
+  const allReady =
+    items.length > 0 && items.every((item) => item.status === "ready");
+  const titleValid =
+    trimmedTitle.length > 0 && trimmedTitle.length <= MAX_TITLE_LENGTH;
+
   async function handleContinue() {
-    if (isCreatingDraft || !summary || title.trim().length === 0) {
+    if (isCreatingDraft || !allReady || !titleValid) {
       return;
     }
 
     setIsCreatingDraft(true);
     setErrorMessage(null);
 
-    // Taken now, with the file. The file can still be removed and another
-    // chosen while the draft is being created, and that one's picture must
-    // not end up on this draft.
-    const thumbnailForDraft = thumbnailRef.current;
+    // Taken now, with the files. They can still be changed while the draft
+    // is being created, and another file's picture must not end up on it.
+    const draftItems = items;
+    const firstDraftItem = draftItems[0]!;
+    const thumbnailForDraft =
+      thumbnailRef.current?.itemId === firstDraftItem.id
+        ? thumbnailRef.current.picture
+        : null;
+    // One PDF from this device is stored as it is, so the browser already
+    // holds the draft's document. Anything else is made on the server.
+    const singleDevicePdf =
+      draftItems.length === 1 &&
+      firstDraftItem.origin === "device" &&
+      firstDraftItem.format === "pdf"
+        ? firstDraftItem.file
+        : null;
 
     try {
-      try {
-        await assertPdfPreviewRenderable(summary.file);
-      } catch (error) {
-        console.error(
-          "Failed to validate the PDF preview before draft creation.",
-          error,
-        );
-        setErrorMessage(describePdfPreviewFailure(error));
-        setIsCreatingDraft(false);
-        return;
+      if (singleDevicePdf) {
+        try {
+          await assertPdfPreviewRenderable(singleDevicePdf);
+        } catch (error) {
+          console.error(
+            "Failed to validate the PDF preview before draft creation.",
+            error,
+          );
+          setErrorMessage(describePdfPreviewFailure(error));
+          setIsCreatingDraft(false);
+          return;
+        }
       }
 
-      const draftInput = { file: summary.file, title: title.trim() };
-      const response = directUploadPrefix
-        ? await createDraftFromDirectUpload({
-            ...draftInput,
-            uploadPrefix: directUploadPrefix,
-          })
-        : await createDraftFromForm(draftInput);
+      const response = await fetch("/api/envelopes", {
+        body: JSON.stringify({
+          files: draftItems.map((item) => ({
+            filename: item.filename,
+            origin: item.origin,
+            uploadKey: item.uploadKey,
+          })),
+          title: trimmedTitle,
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      });
       const payload = await parseResponse<CreateEnvelopeResponse>(response);
 
       if (!payload.data || payload.error) {
-        setErrorMessage(
-          payload.error ?? "Something went wrong. Please try again.",
+        setErrorMessage(payload.error ?? GENERIC_ERROR_MESSAGE);
+        // The app lets go of the uploaded files when a draft can't be made
+        // from them, so each has to be sent again.
+        const sentIds = new Set(draftItems.map((item) => item.id));
+
+        setItems((current) =>
+          current.map((item) =>
+            sentIds.has(item.id) && item.status === "ready"
+              ? {
+                  ...item,
+                  attempt: item.attempt + 1,
+                  error: "Upload this file again to continue.",
+                  status: "error",
+                  uploadKey: null,
+                }
+              : item,
+          ),
         );
-
-        if (response.status === 400) {
-          setSummary(null);
-          startThumbnail(null);
-        }
-
         setIsCreatingDraft(false);
         return;
       }
 
-      try {
-        await cacheDraftPdfBlob(payload.data.envelopeId, summary.file);
-      } catch (error) {
-        console.error(
-          "Failed to cache the uploaded PDF for local preview.",
-          error,
-        );
+      if (singleDevicePdf) {
+        try {
+          await cacheDraftPdfBlob(payload.data.envelopeId, singleDevicePdf);
+        } catch (error) {
+          console.error(
+            "Failed to cache the uploaded PDF for local preview.",
+            error,
+          );
+        }
       }
 
       // Not waited for: the dashboard draws one later if this is lost.
@@ -558,13 +888,24 @@ export function UploadShell({ directUploadPrefix = null }: UploadShellProps) {
         router.push(redirectPath);
       });
     } catch {
-      setErrorMessage("Something went wrong. Please try again.");
+      setErrorMessage(GENERIC_ERROR_MESSAGE);
       setIsCreatingDraft(false);
     }
   }
 
-  const canContinue =
-    !isCreatingDraft && summary != null && title.trim().length > 0;
+  const canContinue = !isCreatingDraft && allReady && titleValid;
+  const accept = wordAccepted
+    ? acceptedFormats
+        .map((format) => formatUploadDetails[format].extension)
+        .join(",")
+    : ".pdf,application/pdf";
+  const hint = wordAccepted
+    ? `PDF or Word - up to ${maxFiles} files, ${formatLimit(maxFileBytes)} each`
+    : `PDF only - ${formatLimit(maxFileBytes)} max`;
+  const previewUrl =
+    preview && firstItem && preview.itemId === firstItem.id
+      ? preview.url
+      : null;
 
   return (
     <div
@@ -579,16 +920,18 @@ export function UploadShell({ directUploadPrefix = null }: UploadShellProps) {
         event.preventDefault();
 
         if (isCreatingDraft) {
+          setIsDragActive(false);
           return;
         }
 
-        handleFileSelection(event.dataTransfer.files?.[0] ?? null);
+        handleDeviceFiles(Array.from(event.dataTransfer.files ?? []));
       }}
     >
       <input
-        accept=".pdf,application/pdf"
+        accept={accept}
         aria-label="Upload PDF"
         className="sr-only"
+        multiple
         onChange={handleInputChange}
         ref={fileInputRef}
         type="file"
@@ -596,18 +939,45 @@ export function UploadShell({ directUploadPrefix = null }: UploadShellProps) {
       <UploadShellLayout
         canContinue={canContinue}
         errorMessage={errorMessage}
+        hint={hint}
         isBusy={isCreatingDraft}
         isDragActive={isDragActive}
         isSubmitting={isCreatingDraft}
         onContinue={handleContinue}
         onDropzoneKeyDown={handleDropzoneKeyDown}
         onOpenFilePicker={openFilePicker}
-        onRemoveFile={handleRemoveFile}
         onTitleChange={handleTitleChange}
-        previewUrl={previewUrl}
-        summary={summary}
         title={title}
-      />
+        titleError={
+          trimmedTitle.length > MAX_TITLE_LENGTH
+            ? `Use ${MAX_TITLE_LENGTH} characters or fewer.`
+            : undefined
+        }
+      >
+        <SourceFileList
+          disabled={isCreatingDraft}
+          items={items}
+          onMove={handleMove}
+          onRemove={handleRemove}
+          onRetry={handleRetry}
+          previewUrl={previewUrl}
+        />
+
+        {googleDrive ? (
+          <div className="flex justify-start">
+            <Button
+              disabled={isCreatingDraft || isPickingFromDrive}
+              onClick={() => void handleImportFromDrive()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <CloudDownloadIcon aria-hidden="true" />
+              Import from Google Drive
+            </Button>
+          </div>
+        ) : null}
+      </UploadShellLayout>
     </div>
   );
 }

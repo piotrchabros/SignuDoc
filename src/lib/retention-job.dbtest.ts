@@ -75,6 +75,7 @@ test("a caller with the secret is not rationed, and gets the summary", async () 
   if (second.status === "ran") {
     assert.deepEqual(second.summary.accountPurgeFailures, []);
     assert.deepEqual(second.summary.draftDeletionFailures, []);
+    assert.equal(typeof second.summary.stagedUploadsDeleted, "number");
   }
 });
 

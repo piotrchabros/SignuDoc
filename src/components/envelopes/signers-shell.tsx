@@ -24,6 +24,11 @@ import {
   signatureMeanings,
   type SignatureMeaning,
 } from "@/lib/types/domain";
+import {
+  RecipientSuggestions,
+  useContactSuggestions,
+  type ContactSuggestion,
+} from "./recipient-autocomplete";
 import { getSignerPalette } from "./signer-palette";
 
 const envelopeSteps = ["Upload", "Signers", "Place fields", "Review"];
@@ -51,20 +56,32 @@ type SignerChecks = {
   signatureMeaning: SignatureMeaning | null;
 };
 
-type ShellSigner = SignerChecks & {
-  email: string;
-  localId: string;
-  name: string;
-  /** An approver approves or rejects, with no fields of their own. */
-  role: "approver" | "signer";
-  signerId?: string;
-  touched: Record<SignerField, boolean>;
-  /**
-   * Signs at the same time as the signer above, in the same step of the
-   * signing order. Ignored for the first signer, and in Part 11 mode.
-   */
-  withPrevious: boolean;
+type CompanySignerOption = DraftSignerStepData["companySigners"][number];
+
+/** Fields for saving a recipient to the sender's contacts after Next. */
+type ContactChoice = {
+  /** Lowercased email of the suggestion the sender picked, if any. */
+  contactEmail: string | null;
+  saveToContacts: boolean;
 };
+
+type ShellSigner = SignerChecks &
+  ContactChoice & {
+    /** Set when this signer is one of the install's company signers. */
+    companySignerId: string | null;
+    email: string;
+    localId: string;
+    name: string;
+    /** An approver approves or rejects, with no fields of their own. */
+    role: "approver" | "signer";
+    signerId?: string;
+    touched: Record<SignerField, boolean>;
+    /**
+     * Signs at the same time as the signer above, in the same step of the
+     * signing order. Ignored for the first signer, and in Part 11 mode.
+     */
+    withPrevious: boolean;
+  };
 
 type SignerErrors = {
   accessCode?: string;
@@ -73,7 +90,7 @@ type SignerErrors = {
 };
 
 /** Someone who gets the finished document without signing it. */
-type ShellCopyRecipient = {
+type ShellCopyRecipient = ContactChoice & {
   email: string;
   localId: string;
   name: string;
@@ -95,11 +112,14 @@ function createSigner(
 ): ShellSigner {
   return {
     accessCode: "",
+    companySignerId: overrides?.companySignerId ?? null,
+    contactEmail: null,
     email: overrides?.email ?? "",
     hasAccessCode: overrides?.hasAccessCode ?? false,
     localId,
     removeAccessCode: false,
     requireEmailCode: overrides?.requireEmailCode ?? false,
+    saveToContacts: false,
     wantsAccessCode: overrides?.hasAccessCode ?? false,
     name: overrides?.name ?? "",
     role: overrides?.role ?? "signer",
@@ -109,8 +129,66 @@ function createSigner(
       email: overrides?.touched?.email ?? false,
       name: overrides?.touched?.name ?? false,
     },
-    withPrevious: overrides?.withPrevious ?? false,
+    // A company signer always has a step of their own, at the end.
+    withPrevious: overrides?.companySignerId
+      ? false
+      : (overrides?.withPrevious ?? false),
   };
+}
+
+function wantsSaveToContacts(
+  entry: Pick<ContactChoice, "contactEmail" | "saveToContacts"> & {
+    companySignerId?: string | null;
+    email: string;
+    name: string;
+  },
+) {
+  const email = entry.email.trim().toLowerCase();
+
+  return (
+    entry.saveToContacts &&
+    !entry.companySignerId &&
+    entry.name.trim().length > 0 &&
+    validEmailPattern.test(email) &&
+    email !== entry.contactEmail
+  );
+}
+
+/** Lets the sender tick "Save to contacts" for an address that is new. */
+function canOfferSaveToContacts(
+  entry: Pick<ContactChoice, "contactEmail"> & {
+    companySignerId?: string | null;
+    email: string;
+    name: string;
+  },
+) {
+  const email = entry.email.trim().toLowerCase();
+
+  return (
+    !entry.companySignerId &&
+    entry.name.trim().length > 0 &&
+    validEmailPattern.test(email) &&
+    email !== entry.contactEmail
+  );
+}
+
+async function saveContacts(
+  entries: readonly { email: string; name: string }[],
+) {
+  // Best effort: a contact that already exists (409) or a failure never
+  // stops the sender from moving on.
+  await Promise.allSettled(
+    entries.map((entry) =>
+      fetch("/api/address-book", {
+        body: JSON.stringify({
+          email: entry.email.trim(),
+          name: entry.name.trim(),
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    ),
+  );
 }
 
 /**
@@ -178,6 +256,7 @@ function buildInitialModel(record?: DraftSignerStepData): InitialModel {
     [];
   const signers = sorted.map((signer, index) =>
     createSigner(signer.id, {
+      companySignerId: signer.companySignerId,
       email: signer.email,
       hasAccessCode: signer.hasAccessCode,
       name: signer.name,
@@ -192,14 +271,23 @@ function buildInitialModel(record?: DraftSignerStepData): InitialModel {
 
   return {
     copyRecipients: (record?.copyRecipients ?? []).map((recipient) => ({
+      contactEmail: null,
       email: recipient.email,
       localId: recipient.id,
       name: recipient.name,
       recipientId: recipient.id,
+      saveToContacts: false,
       touched: { email: true, name: true },
     })),
     showAllErrors: false,
-    signers: signers.length > 0 ? signers : [createSigner("signer-1")],
+    // The sender's own recipient comes first, so a draft that has only
+    // company signers gets a blank signer ahead of them.
+    signers:
+      signers.length === 0
+        ? [createSigner("signer-1")]
+        : signers.every((signer) => signer.companySignerId)
+          ? [createSigner("signer-new"), ...signers]
+          : signers,
   };
 }
 
@@ -326,6 +414,7 @@ function buildSignerRequest(
               (signer.removeAccessCode || !signer.wantsAccessCode)
             ? null
             : undefined,
+      companySignerId: signer.companySignerId,
       email: signer.email,
       id: signer.signerId,
       name: signer.name,
@@ -364,6 +453,104 @@ async function parseJsonResponse<T>(
   };
 }
 
+/** A name or email input with contact suggestions while it has focus. */
+function SuggestingInput({
+  ariaInvalid,
+  ariaLabel,
+  disabled,
+  onBlur,
+  onChange,
+  onPick,
+  placeholder,
+  readOnly = false,
+  type,
+  value,
+}: {
+  ariaInvalid: boolean;
+  ariaLabel: string;
+  disabled: boolean;
+  onBlur: () => void;
+  onChange: (value: string) => void;
+  onPick: (suggestion: ContactSuggestion) => void;
+  placeholder: string;
+  readOnly?: boolean;
+  type: "email" | "text";
+  value: string;
+}) {
+  const [focused, setFocused] = useState(false);
+  // The text a pick just filled in, so it does not search for itself.
+  const [picked, setPicked] = useState<string | null>(null);
+  const { clear, suggestions } = useContactSuggestions(value, {
+    enabled: focused && !readOnly && !disabled && value !== picked,
+  });
+
+  return (
+    <div className="relative">
+      <input
+        aria-invalid={ariaInvalid ? true : undefined}
+        aria-label={ariaLabel}
+        autoComplete="off"
+        className="field-input"
+        disabled={disabled}
+        onBlur={() => {
+          setFocused(false);
+          onBlur();
+        }}
+        onChange={(event: ChangeEvent<HTMLInputElement>) =>
+          onChange(event.target.value)
+        }
+        onFocus={() => setFocused(true)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") clear();
+        }}
+        placeholder={placeholder}
+        readOnly={readOnly}
+        type={type}
+        value={value}
+      />
+      {focused && !readOnly ? (
+        <RecipientSuggestions
+          onDismiss={clear}
+          onSelect={(suggestion) => {
+            setPicked(type === "email" ? suggestion.email : suggestion.name);
+            clear();
+            onPick(suggestion);
+          }}
+          suggestions={suggestions}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function SaveToContactsCheckbox({
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-[0.8125rem] font-semibold text-(--secondary)">
+      <input
+        aria-label={label}
+        checked={checked}
+        className="size-4 shrink-0 cursor-pointer accent-(--accent)"
+        disabled={disabled}
+        onChange={(event: ChangeEvent<HTMLInputElement>) =>
+          onChange(event.target.checked)
+        }
+        type="checkbox"
+      />
+      Save to contacts
+    </label>
+  );
+}
+
 function SignerCard({
   canMoveEarlier,
   canMoveLater,
@@ -375,11 +562,15 @@ function SignerCard({
   onChange,
   onBlur,
   onChecksChange,
+  onCompanySignerChange,
+  onContactChoice,
   onMove,
+  onPick,
   onRemove,
   onRoleChange,
   onTogetherChange,
   accessCodeError,
+  companySigners,
   part11Mode = false,
   previousStepLabel,
   showStep,
@@ -388,6 +579,10 @@ function SignerCard({
   stepSize,
 }: {
   accessCodeError?: string;
+  companySigners: readonly CompanySignerOption[];
+  onCompanySignerChange: (companySigner: CompanySignerOption) => void;
+  onContactChoice: (saveToContacts: boolean) => void;
+  onPick: (suggestion: ContactSuggestion) => void;
   part11Mode?: boolean;
   /** Who signs in the step before this signer's, as "Signer 2". */
   previousStepLabel: string | null;
@@ -430,7 +625,9 @@ function SignerCard({
         };
   const palette = getSignerPalette(index);
   const order = index + 1;
-  const together = index > 0 && signer.withPrevious && !part11Mode;
+  const isCompanySigner = signer.companySignerId !== null;
+  const together =
+    index > 0 && signer.withPrevious && !part11Mode && !isCompanySigner;
   const previous = previousStepLabel ?? `Signer ${String(order - 1)}`;
   const finishes = previous.includes(" and ") ? "finish" : "finishes";
   let routeLabel: string;
@@ -467,10 +664,13 @@ function SignerCard({
               {signer.role === "approver" && !part11Mode ? " · Approver" : ""}
               {showStep ? ` · Step ${String(step)}` : ""}
             </span>
+            {isCompanySigner ? (
+              <span className="pill pill-neutral ml-2">Company signer</span>
+            ) : null}
             <p className="text-[0.8125rem] leading-5 text-(--secondary)">
               {routeLabel}
             </p>
-            {!part11Mode ? (
+            {!part11Mode && !isCompanySigner ? (
               <label className="flex items-center gap-2 text-[0.8125rem] font-semibold text-(--secondary)">
                 <select
                   aria-label={`Signer ${order} role`}
@@ -490,7 +690,41 @@ function SignerCard({
                 </select>
               </label>
             ) : null}
-            {index > 0 && !part11Mode ? (
+            {isCompanySigner ? (
+              <label className="flex items-center gap-2 text-[0.8125rem] font-semibold text-(--secondary)">
+                <select
+                  aria-label={`Signer ${order} company signer`}
+                  className="field-input min-h-9 py-1"
+                  disabled={disabled}
+                  onChange={(event: ChangeEvent<HTMLSelectElement>) => {
+                    const chosen = companySigners.find(
+                      (option) => option.id === event.target.value,
+                    );
+
+                    if (chosen) {
+                      onCompanySignerChange(chosen);
+                    }
+                  }}
+                  value={signer.companySignerId ?? ""}
+                >
+                  {companySigners.some(
+                    (option) => option.id === signer.companySignerId,
+                  ) ? null : (
+                    <option value={signer.companySignerId ?? ""}>
+                      {signer.name}
+                    </option>
+                  )}
+                  {companySigners.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.jobTitle
+                        ? `${option.name} — ${option.jobTitle}`
+                        : option.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {index > 0 && !part11Mode && !isCompanySigner ? (
               <label className="flex items-center gap-2 text-[0.8125rem] font-semibold text-(--secondary)">
                 <input
                   checked={signer.withPrevious}
@@ -544,16 +778,15 @@ function SignerCard({
             <span className="text-[0.8125rem] font-semibold text-(--secondary)">
               Name
             </span>
-            <input
-              aria-invalid={nameError ? true : undefined}
-              aria-label={`Signer ${order} name`}
-              className="field-input"
+            <SuggestingInput
+              ariaInvalid={Boolean(nameError)}
+              ariaLabel={`Signer ${order} name`}
               disabled={disabled}
-              onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                onChange("name", event.target.value)
-              }
               onBlur={() => onBlur("name")}
+              onChange={(value) => onChange("name", value)}
+              onPick={onPick}
               placeholder="Jane Smith"
+              readOnly={isCompanySigner}
               type="text"
               value={signer.name}
             />
@@ -572,16 +805,15 @@ function SignerCard({
             <span className="text-[0.8125rem] font-semibold text-(--secondary)">
               Email
             </span>
-            <input
-              aria-invalid={emailError ? true : undefined}
-              aria-label={`Signer ${order} email`}
-              className="field-input"
+            <SuggestingInput
+              ariaInvalid={Boolean(emailError)}
+              ariaLabel={`Signer ${order} email`}
               disabled={disabled}
-              onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                onChange("email", event.target.value)
-              }
               onBlur={() => onBlur("email")}
+              onChange={(value) => onChange("email", value)}
+              onPick={onPick}
               placeholder="jane@company.com"
+              readOnly={isCompanySigner}
               type="email"
               value={signer.email}
             />
@@ -596,6 +828,15 @@ function SignerCard({
             </span>
           </label>
         </div>
+
+        {canOfferSaveToContacts(signer) ? (
+          <SaveToContactsCheckbox
+            checked={signer.saveToContacts}
+            disabled={disabled}
+            label={`Save signer ${order} to contacts`}
+            onChange={onContactChoice}
+          />
+        ) : null}
 
         {part11Mode ? (
           <label className="grid gap-2 rounded-2xl bg-white p-4 text-sm text-(--fg) sm:p-5">
@@ -719,9 +960,13 @@ function CopyRecipientCard({
   nameError,
   onBlur,
   onChange,
+  onContactChoice,
+  onPick,
   onRemove,
   recipient,
 }: {
+  onContactChoice: (saveToContacts: boolean) => void;
+  onPick: (suggestion: ContactSuggestion) => void;
   disabled?: boolean;
   emailError?: string;
   index: number;
@@ -754,15 +999,13 @@ function CopyRecipientCard({
             <span className="text-[0.8125rem] font-semibold text-(--secondary)">
               Name
             </span>
-            <input
-              aria-invalid={nameError ? true : undefined}
-              aria-label={`Copy recipient ${position} name`}
-              className="field-input"
+            <SuggestingInput
+              ariaInvalid={Boolean(nameError)}
+              ariaLabel={`Copy recipient ${position} name`}
               disabled={disabled}
               onBlur={() => onBlur("name")}
-              onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                onChange("name", event.target.value)
-              }
+              onChange={(value) => onChange("name", value)}
+              onPick={onPick}
               placeholder="Alex Jones"
               type="text"
               value={recipient.name}
@@ -782,15 +1025,13 @@ function CopyRecipientCard({
             <span className="text-[0.8125rem] font-semibold text-(--secondary)">
               Email
             </span>
-            <input
-              aria-invalid={emailError ? true : undefined}
-              aria-label={`Copy recipient ${position} email`}
-              className="field-input"
+            <SuggestingInput
+              ariaInvalid={Boolean(emailError)}
+              ariaLabel={`Copy recipient ${position} email`}
               disabled={disabled}
               onBlur={() => onBlur("email")}
-              onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                onChange("email", event.target.value)
-              }
+              onChange={(value) => onChange("email", value)}
+              onPick={onPick}
               placeholder="alex@company.com"
               type="email"
               value={recipient.email}
@@ -806,6 +1047,15 @@ function CopyRecipientCard({
             </span>
           </label>
         </div>
+
+        {canOfferSaveToContacts(recipient) ? (
+          <SaveToContactsCheckbox
+            checked={recipient.saveToContacts}
+            disabled={disabled}
+            label={`Save copy recipient ${position} to contacts`}
+            onChange={onContactChoice}
+          />
+        ) : null}
       </div>
     </li>
   );
@@ -839,6 +1089,11 @@ export function SignersShell({
   const maxSigners = record?.maxSigners ?? DEFAULT_MAX_SIGNERS_PER_ENVELOPE;
   const part11Mode = record?.part11Mode ?? false;
   const canAddSigner = signers.length < maxSigners;
+  const companySigners = record?.companySigners ?? [];
+  const canAddCompanySigner =
+    companySigners.length > 0 &&
+    signers.length < maxSigners &&
+    signers.every((signer) => !signer.companySignerId);
   const signingSteps = computeSigningSteps(signers, part11Mode);
   const hasSharedStep = new Set(signingSteps).size < signingSteps.length;
 
@@ -946,9 +1201,11 @@ export function SignersShell({
     setCopyRecipients((current) => [
       ...current,
       {
+        contactEmail: null,
         email: "",
         localId: `copy-${number}`,
         name: "",
+        saveToContacts: false,
         touched: { email: false, name: false },
       },
     ]);
@@ -956,7 +1213,12 @@ export function SignersShell({
 
   function handleCopyRecipientChange(
     localId: string,
-    patch: Partial<Pick<ShellCopyRecipient, "email" | "name">>,
+    patch: Partial<
+      Pick<
+        ShellCopyRecipient,
+        "contactEmail" | "email" | "name" | "saveToContacts" | "touched"
+      >
+    >,
   ) {
     clearSubmitError();
     setShowAllErrors(false);
@@ -965,6 +1227,19 @@ export function SignersShell({
         recipient.localId === localId ? { ...recipient, ...patch } : recipient,
       ),
     );
+  }
+
+  function handleCopyRecipientPick(
+    localId: string,
+    suggestion: ContactSuggestion,
+  ) {
+    handleCopyRecipientChange(localId, {
+      contactEmail: suggestion.email.toLowerCase(),
+      email: suggestion.email,
+      name: suggestion.name,
+      saveToContacts: false,
+      touched: { email: true, name: true },
+    });
   }
 
   function handleCopyRecipientBlur(localId: string, field: SignerField) {
@@ -988,6 +1263,60 @@ export function SignersShell({
     );
   }
 
+  function handleSignerPick(
+    signerLocalId: string,
+    suggestion: ContactSuggestion,
+  ) {
+    clearSubmitError();
+    setShowAllErrors(false);
+    setSigners((currentSigners) =>
+      currentSigners.map((signer) =>
+        signer.localId === signerLocalId
+          ? {
+              ...signer,
+              contactEmail: suggestion.email.toLowerCase(),
+              email: suggestion.email,
+              name: suggestion.name,
+              saveToContacts: false,
+              touched: { email: true, name: true },
+            }
+          : signer,
+      ),
+    );
+  }
+
+  function handleSignerContactChoice(
+    signerLocalId: string,
+    saveToContacts: boolean,
+  ) {
+    setSigners((currentSigners) =>
+      currentSigners.map((signer) =>
+        signer.localId === signerLocalId
+          ? { ...signer, saveToContacts }
+          : signer,
+      ),
+    );
+  }
+
+  function handleCompanySignerChange(
+    signerLocalId: string,
+    companySigner: CompanySignerOption,
+  ) {
+    clearSubmitError();
+    setSigners((currentSigners) =>
+      currentSigners.map((signer) =>
+        signer.localId === signerLocalId
+          ? {
+              ...signer,
+              companySignerId: companySigner.id,
+              email: companySigner.email,
+              name: companySigner.name,
+            }
+          : signer,
+      ),
+    );
+  }
+
   function handleAddSigner() {
     if (!canAddSigner || isSubmitting) {
       return;
@@ -996,9 +1325,40 @@ export function SignersShell({
     clearSubmitError();
     const nextSignerNumber = nextSignerNumberRef.current;
     nextSignerNumberRef.current += 1;
+    // Company signers stay last, so a new signer goes in before them.
+    setSigners((currentSigners) => {
+      const firstCompanyIndex = currentSigners.findIndex(
+        (signer) => signer.companySignerId,
+      );
+      const insertAt =
+        firstCompanyIndex === -1 ? currentSigners.length : firstCompanyIndex;
+
+      return [
+        ...currentSigners.slice(0, insertAt),
+        createSigner(`signer-${nextSignerNumber}`),
+        ...currentSigners.slice(insertAt),
+      ];
+    });
+  }
+
+  function handleAddCompanySigner() {
+    const defaultSigner = companySigners[0];
+
+    if (!canAddCompanySigner || !defaultSigner || isSubmitting) {
+      return;
+    }
+
+    clearSubmitError();
+    const nextSignerNumber = nextSignerNumberRef.current;
+    nextSignerNumberRef.current += 1;
     setSigners((currentSigners) => [
       ...currentSigners,
-      createSigner(`signer-${nextSignerNumber}`),
+      createSigner(`signer-${nextSignerNumber}`, {
+        companySignerId: defaultSigner.id,
+        email: defaultSigner.email,
+        name: defaultSigner.name,
+        touched: { email: true, name: true },
+      }),
     ]);
   }
 
@@ -1060,6 +1420,11 @@ export function SignersShell({
         setSubmissionError(payload.error);
         return;
       }
+
+      await saveContacts([
+        ...signers.filter(wantsSaveToContacts),
+        ...copyRecipients.filter(wantsSaveToContacts),
+      ]);
 
       window.location.assign(
         payload.data?.redirectPath ?? `/envelopes/${envelopeId}/prepare`,
@@ -1137,8 +1502,13 @@ export function SignersShell({
 
               return (
                 <SignerCard
-                  canMoveEarlier={index > 0}
-                  canMoveLater={index < signers.length - 1}
+                  canMoveEarlier={index > 0 && !signer.companySignerId}
+                  canMoveLater={
+                    index < signers.length - 1 &&
+                    !signer.companySignerId &&
+                    !signers[index + 1]?.companySignerId
+                  }
+                  companySigners={companySigners}
                   canRemove={signers.length > 1}
                   disabled={isSubmitting}
                   emailError={emailError}
@@ -1149,6 +1519,15 @@ export function SignersShell({
                     handleSignerChange(signer.localId, field, value)
                   }
                   onBlur={(field) => handleSignerBlur(signer.localId, field)}
+                  onCompanySignerChange={(companySigner) =>
+                    handleCompanySignerChange(signer.localId, companySigner)
+                  }
+                  onContactChoice={(save) =>
+                    handleSignerContactChoice(signer.localId, save)
+                  }
+                  onPick={(suggestion) =>
+                    handleSignerPick(signer.localId, suggestion)
+                  }
                   accessCodeError={errorsBySignerId[signer.localId]?.accessCode}
                   onChecksChange={(patch) =>
                     handleSignerChecksChange(signer.localId, patch)
@@ -1189,6 +1568,16 @@ export function SignersShell({
             >
               + Add another signer
             </button>
+            {companySigners.length > 0 ? (
+              <button
+                className="btn-quiet min-h-11 px-4.5"
+                disabled={!canAddCompanySigner || isSubmitting}
+                onClick={handleAddCompanySigner}
+                type="button"
+              >
+                + Add company signer
+              </button>
+            ) : null}
             {!canAddSigner ? (
               <p className="text-[0.8125rem] font-semibold text-(--tertiary)">
                 Maximum reached
@@ -1233,6 +1622,14 @@ export function SignersShell({
                       }
                       onBlur={(field) =>
                         handleCopyRecipientBlur(recipient.localId, field)
+                      }
+                      onContactChoice={(saveToContacts) =>
+                        handleCopyRecipientChange(recipient.localId, {
+                          saveToContacts,
+                        })
+                      }
+                      onPick={(suggestion) =>
+                        handleCopyRecipientPick(recipient.localId, suggestion)
                       }
                       onChange={(field, value) =>
                         handleCopyRecipientChange(recipient.localId, {

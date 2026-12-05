@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 import { frameAncestorsFor } from "@/lib/embed-origin";
+import { resolveGoogleDriveSources } from "@/lib/google-drive-csp";
 import { supportsDirectUploads } from "@/lib/services/storage/driver";
 
 const DEFAULT_PERMISSIONS_POLICY = [
@@ -49,7 +50,8 @@ function resolveBlobUploadSource() {
   return `${apiUrl.replace(/\/+$/, "")}/`;
 }
 
-function buildContentSecurityPolicy(frameAncestors: string) {
+function buildContentSecurityPolicy(frameAncestors: string, pathname = "") {
+  const drive = resolveGoogleDriveSources(pathname);
   const preview = isVercelPreview();
   const botProtection = process.env.NEXT_PUBLIC_BOTID === "1";
   const directives: Array<[name: string, sources: Array<string | false>]> = [
@@ -83,6 +85,7 @@ function buildContentSecurityPolicy(frameAncestors: string) {
         "blob:",
         resolveBlobUploadSource(),
         preview && "https://vercel.live wss://ws-us3.pusher.com",
+        ...(drive?.connect ?? []),
       ],
     ],
     [
@@ -93,13 +96,19 @@ function buildContentSecurityPolicy(frameAncestors: string) {
         // Not yet confirmed against a live deployment; see the note on
         // BotID in docs/self-hosting.md.
         botProtection && "'self'",
-        !preview && !botProtection && "'none'",
+        ...(drive?.frame ?? []),
+        !preview && !botProtection && !drive && "'none'",
       ],
     ],
     ["worker-src", ["'self'", "blob:"]],
     [
       "style-src",
-      ["'self'", "'unsafe-inline'", preview && "https://vercel.live"],
+      [
+        "'self'",
+        "'unsafe-inline'",
+        preview && "https://vercel.live",
+        ...(drive?.style ?? []),
+      ],
     ],
     [
       "script-src",
@@ -108,6 +117,7 @@ function buildContentSecurityPolicy(frameAncestors: string) {
         "'unsafe-inline'",
         !isProductionEnvironment() && "'unsafe-eval'",
         preview && "https://vercel.live",
+        ...(drive?.script ?? []),
       ],
     ],
   ];
@@ -131,7 +141,7 @@ function applySecurityHeaders(
 
   response.headers.set(
     "Content-Security-Policy",
-    buildContentSecurityPolicy(frameAncestors),
+    buildContentSecurityPolicy(frameAncestors, pathname),
   );
   response.headers.set("Permissions-Policy", DEFAULT_PERMISSIONS_POLICY);
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");

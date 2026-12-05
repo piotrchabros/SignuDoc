@@ -27,6 +27,10 @@ export const e2eSetupToken = "e2e-setup-token";
 // certificate in the signer's own name without the real service.
 const providerPort = Number(process.env.E2E_PROVIDER_PORT ?? port + 1);
 
+// A stand-in for Gotenberg, so the test can import Word documents without
+// a LibreOffice server.
+const gotenbergPort = Number(process.env.E2E_GOTENBERG_PORT ?? port + 2);
+
 export default defineConfig({
   expect: { timeout: 20_000 },
   forbidOnly: Boolean(process.env.CI),
@@ -65,6 +69,7 @@ export default defineConfig({
         EIDEASY_CLIENT_ID: "test-client",
         EIDEASY_SECRET: "test-secret",
         EMAIL_DRIVER: "capture",
+        GOTENBERG_URL: `http://127.0.0.1:${String(gotenbergPort)}`,
         NEXT_TELEMETRY_DISABLED: "1",
         // The breach check calls an outside service; the test must not.
         PASSWORD_BREACH_CHECK: "off",
@@ -96,6 +101,14 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
       url: `http://127.0.0.1:${String(providerPort)}/health`,
+    },
+    {
+      command:
+        "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON e2e/support/gotenberg-stand-in.ts",
+      env: { E2E_GOTENBERG_PORT: String(gotenbergPort) },
+      reuseExistingServer: false,
+      timeout: 60_000,
+      url: `http://127.0.0.1:${String(gotenbergPort)}/health`,
     },
   ],
   workers: 1,

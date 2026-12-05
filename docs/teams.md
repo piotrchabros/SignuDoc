@@ -4,6 +4,7 @@ How people on a team see each other's envelopes.
 
 - [Making teams](#making-teams)
 - [Who can do what](#who-can-do-what)
+- [Contacts](#contacts)
 - [Upgrading and rolling back](#upgrading-and-rolling-back)
 - [For developers](#for-developers)
 
@@ -31,6 +32,10 @@ Making, renaming and deleting a team, and adding and removing people, are record
 Opening or downloading someone else's file, by an administrator or by a teammate, is recorded in the site audit trail as "Another member's file downloaded". An envelope handed to an administrator when its sender's account was closed is that administrator's, so the closed account's teammates see it only if they are on a team with that administrator.
 
 Envelope pages and downloads that are not someone's to see answer "not found", the same as for an envelope that does not exist.
+
+## Contacts
+
+Each person has their own address book, **Contacts**, for the signers they send to often. People on a team with you can see your contacts, read-only: they show up in their list and in the signer name and email suggestions. Only the person who saved a contact can change or delete it, and an administrator gets no extra access. Where there are no teams, contacts stay private.
 
 ## Upgrading and rolling back
 

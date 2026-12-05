@@ -23,7 +23,8 @@ import { isMissingSchemaError } from "./settings.ts";
 import { getEnv, type EnvSource } from "./utils/env.ts";
 
 // The daily job. First the cleanup: stale drafts, queued account deletions,
-// expired download links and finished rate limit windows. Then the
+// expired download links, staged uploads nobody made a draft from and
+// finished rate limit windows. Then the
 // deletions administrators scheduled (envelope-deletion.ts), and the
 // envelopes that are out for signature (envelope-schedule.ts).
 //

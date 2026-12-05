@@ -83,7 +83,20 @@ async function listSignerEnvelopes(
   );
 }
 
+export type SignerAddressBookEntry = {
+  company: string | null;
+  email: string;
+  name: string;
+  /** Who saved this person to their address book. */
+  ownerEmail: string;
+  phone: string | null;
+  savedAt: number;
+  updatedAt: number;
+};
+
 export type SignerDataExport = {
+  /** Where users saved this email address to their address book. */
+  addressBook: SignerAddressBookEntry[];
   auditEvents: Record<string, unknown>[];
   email: string;
   envelopes: SignerEnvelopeRow[];
@@ -101,7 +114,7 @@ export async function exportSignerData(
   const envelopes = await listSignerEnvelopes(email, database);
   const signerIds = envelopes.map((row) => row.signerId);
   const envelopeIds = envelopes.map((row) => row.envelopeId);
-  const [fields, auditEvents] = await Promise.all([
+  const [fields, auditEvents, addressBook] = await Promise.all([
     queryMany<Record<string, unknown>>(
       database,
       `
@@ -139,9 +152,28 @@ export async function exportSignerData(
       `,
       [envelopeIds, email, signerIds],
     ),
+    queryMany<SignerAddressBookEntry>(
+      database,
+      `
+        SELECT
+          c.name,
+          c.email,
+          c.company,
+          c.phone,
+          owner.email AS "ownerEmail",
+          c.created_at AS "savedAt",
+          c.updated_at AS "updatedAt"
+        FROM address_book_contacts c
+        JOIN public."user" owner ON owner.id = c.user_id
+        WHERE lower(c.email) = $1
+        ORDER BY c.created_at, c.id
+      `,
+      [email],
+    ),
   ]);
 
   return {
+    addressBook,
     auditEvents,
     email,
     envelopes,
@@ -160,8 +192,9 @@ export type SignerErasureResult = {
 };
 
 /**
- * Erases one signer email: drops them from drafts and deletes every
- * finished envelope they took part in, with its files and audit trail.
+ * Erases one signer email: drops them from drafts and from every user's
+ * address book, and deletes every finished envelope they took part in,
+ * with its files and audit trail.
  * The caller must have confirmed that no law requires those records kept.
  */
 export async function eraseSignerData(
@@ -251,6 +284,10 @@ export async function eraseSignerData(
   const deletedEnvelopes = await deleteEnvelopesAndFiles(
     [...new Set(finished.map((row) => row.envelopeId))],
     database,
+  );
+  await database.query(
+    `DELETE FROM address_book_contacts WHERE lower(email) = $1`,
+    [email],
   );
 
   return {

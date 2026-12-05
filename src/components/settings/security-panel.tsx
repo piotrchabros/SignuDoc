@@ -25,6 +25,9 @@ const EVENT_LABELS: Record<SystemAuditEvent["event"], string> = {
   account_deleted: "Account deleted",
   api_key_created: "API key created",
   api_key_revoked: "API key revoked",
+  company_signer_created: "Company signer added",
+  company_signer_deleted: "Company signer deleted",
+  company_signer_updated: "Company signer changed",
   email_domain_changed: "Email domain changed",
   embed_origin_added: "Site allowed to embed signing",
   embed_origin_removed: "Site no longer allowed to embed signing",
@@ -145,6 +148,17 @@ function describeEvent(event: SystemAuditEvent): string {
     case "team_deleted":
     case "team_updated":
       return typeof metadata.teamName === "string" ? metadata.teamName : "";
+    case "company_signer_created":
+    case "company_signer_deleted":
+    case "company_signer_updated":
+      return [
+        typeof metadata.name === "string"
+          ? `${metadata.name}${typeof metadata.email === "string" ? ` <${metadata.email}>` : ""}`
+          : null,
+        metadata.isDefault === true ? "default" : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
     case "team_member_added":
     case "team_member_removed":
       return [
