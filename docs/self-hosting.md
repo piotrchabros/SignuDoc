@@ -127,24 +127,26 @@ The graft only lives in your local clone. The merge itself is a normal commit th
 
 A deployment made with the button needs no environment variables. These are there if you want them, under Settings, Environment Variables in the Vercel project. Deploy again after changing one.
 
-| Variable                                            | What it does                                                                                                                                                                                           |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SETUP_TOKEN`                                       | A secret the setup page asks for. See [Lock down a new install](#lock-down-a-new-install).                                                                                                             |
-| `CRON_SECRET`                                       | Closes the daily cleanup route to everyone but Vercel's own cron call. See [Daily cleanup](#daily-cleanup).                                                                                            |
-| `BOTID`                                             | `1` turns on Vercel BotID for sign-in, sign-up and setup. See [Bot protection](#bot-protection).                                                                                                       |
-| `RESEND_FROM_EMAIL`, `SUPPORT_EMAIL`                | Fix the sender and support addresses from the environment instead of in Settings.                                                                                                                      |
-| `BETTER_AUTH_SECRET`                                | Your own secret for signing sessions. Without it one is derived from the database password, so changing that password signs everyone out.                                                              |
-| `APP_URL`                                           | The site's public address, if it should not be the project's production domain.                                                                                                                        |
-| `HOSTED_MODE`                                       | `1` runs SignuDoc as a public service under its own name. See [Hosted mode](#hosted-mode).                                                                                                             |
-| `RESEND_REGION`                                     | Where Resend sends from when the app adds your domain, for example `eu-west-1`. See [Running in the EU](#running-in-the-eu).                                                                           |
-| `SEAL_P12_BASE64`, `SEAL_P12_PASSWORD`              | Seal finished PDFs with a certificate from a certificate authority instead of the install's own. See [Signed PDFs and the seal](#signed-pdfs-and-the-seal).                                            |
-| `SEAL_TIMESTAMP_URL`                                | An RFC 3161 timestamp server that adds a trusted time to each seal, and long-term validation. See [Long-term validation](#long-term-validation).                                                       |
-| `MAX_SIGNERS_PER_ENVELOPE`                          | The most signers one envelope can have, from 1 to 100. 25 when unset. See [Signing order](signing-order.md).                                                                                           |
-| `EIDEASY_CLIENT_ID`, `EIDEASY_SECRET`               | Let senders ask for advanced or qualified signatures in the signers' own names, through eID Easy. See [Signatures in the signers' own names](#signatures-in-the-signers-own-names-eidas-ades-and-qes). |
-| `CSC_API_URL`, `CSC_CLIENT_ID`, `CSC_CLIENT_SECRET` | The same through a trust service provider's remote signing service (CSC API v2). See [Signatures in the signers' own names](#signatures-in-the-signers-own-names-eidas-ades-and-qes).                  |
-| `BACKUP_BLOB_READ_WRITE_TOKEN`, `BACKUP_KEEP_DAYS`  | A daily backup of the database and files to a second Blob store. See [Backup and restore](backup-and-restore.md).                                                                                      |
-| `AUDIT_LOG`                                         | `off` keeps audit rows out of the function logs. See [Send the audit trail to your SIEM](#send-the-audit-trail-to-your-siem).                                                                          |
-| `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`  | Sign in through your organization's identity provider (Okta, Entra ID, Google Workspace). `PASSWORD_SIGN_IN=off` then turns passwords off. See [Single sign-on](#single-sign-on).                      |
+| Variable                                                                            | What it does                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SETUP_TOKEN`                                                                       | A secret the setup page asks for. See [Lock down a new install](#lock-down-a-new-install).                                                                                                             |
+| `CRON_SECRET`                                                                       | Closes the daily cleanup route to everyone but Vercel's own cron call. See [Daily cleanup](#daily-cleanup).                                                                                            |
+| `BOTID`                                                                             | `1` turns on Vercel BotID for sign-in, sign-up and setup. See [Bot protection](#bot-protection).                                                                                                       |
+| `RESEND_FROM_EMAIL`, `SUPPORT_EMAIL`                                                | Fix the sender and support addresses from the environment instead of in Settings.                                                                                                                      |
+| `BETTER_AUTH_SECRET`                                                                | Your own secret for signing sessions. Without it one is derived from the database password, so changing that password signs everyone out.                                                              |
+| `APP_URL`                                                                           | The site's public address, if it should not be the project's production domain.                                                                                                                        |
+| `HOSTED_MODE`                                                                       | `1` runs SignuDoc as a public service under its own name. See [Hosted mode](#hosted-mode).                                                                                                             |
+| `RESEND_REGION`                                                                     | Where Resend sends from when the app adds your domain, for example `eu-west-1`. See [Running in the EU](#running-in-the-eu).                                                                           |
+| `SEAL_P12_BASE64`, `SEAL_P12_PASSWORD`                                              | Seal finished PDFs with a certificate from a certificate authority instead of the install's own. See [Signed PDFs and the seal](#signed-pdfs-and-the-seal).                                            |
+| `SEAL_TIMESTAMP_URL`                                                                | An RFC 3161 timestamp server that adds a trusted time to each seal, and long-term validation. See [Long-term validation](#long-term-validation).                                                       |
+| `MAX_SIGNERS_PER_ENVELOPE`                                                          | The most signers one envelope can have, from 1 to 100. 25 when unset. See [Signing order](signing-order.md).                                                                                           |
+| `EIDEASY_CLIENT_ID`, `EIDEASY_SECRET`                                               | Let senders ask for advanced or qualified signatures in the signers' own names, through eID Easy. See [Signatures in the signers' own names](#signatures-in-the-signers-own-names-eidas-ades-and-qes). |
+| `CSC_API_URL`, `CSC_CLIENT_ID`, `CSC_CLIENT_SECRET`                                 | The same through a trust service provider's remote signing service (CSC API v2). See [Signatures in the signers' own names](#signatures-in-the-signers-own-names-eidas-ades-and-qes).                  |
+| `BACKUP_BLOB_READ_WRITE_TOKEN`, `BACKUP_KEEP_DAYS`                                  | A daily backup of the database and files to a second Blob store. See [Backup and restore](backup-and-restore.md).                                                                                      |
+| `AUDIT_LOG`                                                                         | `off` keeps audit rows out of the function logs. See [Send the audit trail to your SIEM](#send-the-audit-trail-to-your-siem).                                                                          |
+| `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`                                  | Sign in through your organization's identity provider (Okta, Entra ID, Google Workspace). `PASSWORD_SIGN_IN=off` then turns passwords off. See [Single sign-on](#single-sign-on).                      |
+| `GOTENBERG_URL`, `GOTENBERG_USERNAME`, `GOTENBERG_PASSWORD`, `GOTENBERG_TIMEOUT_MS` | Turn Word documents into PDF through a Gotenberg server. See [Word documents](#word-documents).                                                                                                        |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_API_KEY`, `GOOGLE_APP_ID`                               | Let senders import files from Google Drive. See [Google Drive](#google-drive).                                                                                                                         |
 
 ## Set the site up
 
@@ -223,6 +225,36 @@ How it behaves:
 - A missing or broken setting (one of the three left out, an issuer that is not `https://`) turns single sign-on off and leaves a warning in the function logs, so password sign-in keeps working.
 
 SAML is not supported. Okta, Entra ID and Google all offer OIDC for the same application.
+
+## Word documents
+
+Senders can put several files in one envelope, up to 10 files, each up to 20 MB, and 20 MB in all. They are joined into one PDF in the order given. Joining copies the pages, so a PDF with fill-in form fields may lose them when it is joined with other files. A single file is kept exactly as uploaded.
+
+Word documents (`.docx`, `.doc`, `.odt` and `.rtf`) are turned into PDF by [Gotenberg](https://gotenberg.dev), a small server you run yourself. Without one, the upload accepts PDFs only.
+
+To try it locally:
+
+```bash
+docker compose up -d gotenberg
+```
+
+Then set `GOTENBERG_URL=http://127.0.0.1:3001` in `.env`. In production, run the `gotenberg/gotenberg:8` image somewhere the app can reach and nothing else can: it has no sign-in of its own unless you turn on basic authentication, in which case set `GOTENBERG_USERNAME` and `GOTENBERG_PASSWORD` too. Start it as `docker-compose.yml` does, with `--chromium-disable-routes=true --webhook-disable=true --api-disable-download-from=true`, so it only converts files it is sent. `GOTENBERG_TIMEOUT_MS` is how long the app waits for one conversion, 60000 (a minute) by default.
+
+These settings are read while the app runs, so changing them needs a restart, not a new build. Vercel cannot run Gotenberg, so point `GOTENBERG_URL` at a server hosted elsewhere.
+
+## Google Drive
+
+With Google Drive set up, the upload step has an **Import from Google Drive** button. People pick PDFs, Word documents and Google Docs (Google turns a Google Doc into a PDF). The app only sees the files they pick, with the `drive.file` permission, and does not keep Google's access token. Without all three settings below, the button is not shown.
+
+In the [Google Cloud console](https://console.cloud.google.com):
+
+1. Make a project, or pick one. Its **project number**, on the project's Dashboard, is `GOOGLE_APP_ID`.
+2. Under **APIs & Services**, **Library**, enable the **Google Drive API** and the **Google Picker API**.
+3. Under **OAuth consent screen** (Google Auth platform, Branding and Data Access), set the app's name and support address, and add the scope `https://www.googleapis.com/auth/drive.file`. It is not a sensitive scope, so it needs no Google review. Choose **Internal** if everyone is in one Google Workspace, otherwise **External**, and publish the app so people outside the test list can use it.
+4. Under **Credentials**, **Create credentials**, **OAuth client ID**. Pick the type **Web application**. Add your site's address, the same as `APP_URL` (for example `https://sign.acme.com`), under **Authorized JavaScript origins**. No redirect URI is needed. Its **Client ID** is `GOOGLE_CLIENT_ID`.
+5. Under **Credentials**, **Create credentials**, **API key**. Restrict it: under **Application restrictions** choose **Websites** and add `APP_URL` followed by `/*`, and under **API restrictions** choose **Google Picker API**. It is `GOOGLE_API_KEY`.
+
+Set `GOOGLE_CLIENT_ID`, `GOOGLE_API_KEY` and `GOOGLE_APP_ID` and restart the app. They are read while the app runs, so no new build is needed. The limits are the same as for files from a device: 10 files, 20 MB each and 20 MB in all, and a PDF with form fields may lose them when joined with other files.
 
 ## Your responsibilities
 

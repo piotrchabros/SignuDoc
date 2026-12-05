@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { DbExecutor } from "../db/connection.ts";
 import { DocumentImportError } from "./document-import.ts";
 import {
   discardPendingUpload,
   PendingUploadError,
+  readPendingSourceUpload,
   readPendingUpload,
 } from "./pending-uploads.ts";
 import {
@@ -39,6 +41,24 @@ function storageWith(
     },
     ...overrides,
   };
+}
+
+// Notes the statements it is given instead of running them.
+function databaseWith({ down = false } = {}) {
+  const queries: { text: string; values?: unknown[] }[] = [];
+  const database = {
+    async query(text: string, values?: unknown[]) {
+      queries.push({ text, values });
+
+      if (down) {
+        throw new Error("database is down");
+      }
+
+      return { rowCount: 0, rows: [] };
+    },
+  } as unknown as DbExecutor;
+
+  return { database, queries };
 }
 
 function streamOf(...chunks: Uint8Array[]) {
@@ -149,24 +169,67 @@ test("a pending upload that is gone asks the user to upload again", async () => 
   );
 });
 
-test("discarding deletes the upload and never throws", async () => {
-  const storageService = storageWith({});
+test("a pending Word document is read back with its kind", async () => {
+  const storageService = storageWith({
+    async getObjectStream(key) {
+      return { bucketName: "test", key, stream: streamOf(new Uint8Array([7])) };
+    },
+  });
 
-  await discardPendingUpload({ key: KEY, storageService });
+  for (const format of ["pdf", "docx", "doc", "odt", "rtf"] as const) {
+    const upload = await readPendingSourceUpload({
+      key: KEY.replace(/\.pdf$/, `.${format}`),
+      storageService,
+      userId: USER_ID,
+    });
+
+    assert.equal(upload.format, format);
+    assert.deepEqual([...upload.body], [7]);
+  }
+
+  await assert.rejects(
+    readPendingSourceUpload({
+      key: KEY.replace(/\.pdf$/, ".docm"),
+      storageService,
+      userId: USER_ID,
+    }),
+    PendingUploadError,
+  );
+});
+
+test("discarding deletes the upload, forgets it, and never throws", async () => {
+  const storageService = storageWith({});
+  const { database, queries } = databaseWith();
+
+  await discardPendingUpload({ database, key: KEY, storageService });
   assert.deepEqual(storageService.deleted, [KEY]);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0]!.text, /DELETE FROM staged_uploads/);
+  assert.deepEqual(queries[0]!.values, [KEY]);
 
   const originalWarn = console.warn;
 
   console.warn = () => undefined;
 
   try {
+    // A file that could not be deleted stays noted for the cleanup.
+    const stillNoted = databaseWith();
+
     await discardPendingUpload({
+      database: stillNoted.database,
       key: KEY,
       storageService: storageWith({
         async deleteObject() {
           throw new Error("storage is down");
         },
       }),
+    });
+    assert.equal(stillNoted.queries.length, 0);
+
+    await discardPendingUpload({
+      database: databaseWith({ down: true }).database,
+      key: KEY,
+      storageService: storageWith({}),
     });
   } finally {
     console.warn = originalWarn;

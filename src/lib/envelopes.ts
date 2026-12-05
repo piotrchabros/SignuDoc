@@ -3,6 +3,10 @@ import { randomUUID } from "node:crypto";
 import { type Branding } from "./branding.ts";
 import { removeUnclaimedEnvelopeCertificates } from "./certificate-cleanup.ts";
 import {
+  type CompanySignerOption,
+  listCompanySigners,
+} from "./company-signers.ts";
+import {
   type DbExecutor,
   type DbPool,
   getDb,
@@ -146,6 +150,13 @@ import { hasEmbedOrigins, isEmbeddedEnvelope } from "./embedding.ts";
 import { releaseSentWebhook } from "./webhooks/outbox.ts";
 
 type CreateDraftEnvelopeOptions = {
+  /**
+   * Adds the install's default company signer, if there is one, as the
+   * draft's only signer. Only the web upload flow asks for it.
+   */
+  addDefaultCompanySigner?: boolean;
+  /** Stored with the draft's "created" audit event. */
+  createdAuditMetadata?: Record<string, unknown> | null;
   database?: DbPool;
   storageService?: StorageService;
 };
@@ -253,6 +264,7 @@ type EnvelopeRow = {
 };
 
 type SignerRow = {
+  companySignerId: string | null;
   createdAt: number;
   declineReason: string | null;
   declinedAt: number | null;
@@ -397,6 +409,8 @@ export type ReviewEnvelopeData = {
 };
 
 export type DraftSignerStepSigner = {
+  /** The company signer this signer was added from, if any. */
+  companySignerId: string | null;
   email: string;
   /** Set on the signers step only. */
   hasAccessCode?: boolean;
@@ -413,6 +427,8 @@ export type DraftSignerStepSigner = {
 };
 
 export type DraftSignerStepData = {
+  /** The install's company signers to pick from, the default first. */
+  companySigners: readonly CompanySignerOption[];
   copyRecipients: readonly CopyRecipientRecord[];
   envelopeId: string;
   /** The most signers this install allows on one envelope. */
@@ -634,6 +650,8 @@ export async function createDraftEnvelope(
   userId: string,
   input: CreateDraftEnvelopeInput,
   {
+    addDefaultCompanySigner = false,
+    createdAuditMetadata = null,
     database = getDb(),
     storageService = createStorageService(),
   }: CreateDraftEnvelopeOptions = {},
@@ -753,6 +771,52 @@ export async function createDraftEnvelope(
         );
       }
 
+      if (addDefaultCompanySigner) {
+        // Held until the draft is stored, so a deletion of the company
+        // signer waits for it rather than leaving a dangling reference.
+        const companySigner = await queryOne<{
+          email: string;
+          id: string;
+          name: string;
+        }>(
+          tx,
+          `
+            SELECT id, name, email
+            FROM company_signers
+            WHERE is_default
+            FOR KEY SHARE
+          `,
+        );
+
+        if (companySigner) {
+          await tx.query(
+            `
+              INSERT INTO signers (
+                id,
+                envelope_id,
+                name,
+                email,
+                sign_order,
+                status,
+                signing_step,
+                role,
+                company_signer_id,
+                created_at,
+                updated_at
+              ) VALUES ($1, $2, $3, $4, 1, 'pending', 1, 'signer', $5, $6, $6)
+            `,
+            [
+              randomUUID(),
+              envelopeId,
+              companySigner.name,
+              companySigner.email,
+              companySigner.id,
+              now,
+            ],
+          );
+        }
+      }
+
       await recordAuditEvent(
         {
           actorEmail: null,
@@ -760,7 +824,7 @@ export async function createDraftEnvelope(
           createdAt: now,
           envelopeId,
           event: "created",
-          metadata: null,
+          metadata: createdAuditMetadata,
         },
         tx,
       );
@@ -880,6 +944,30 @@ export async function copyEnvelopeToDraft(
       );
       const checks = await listSignerCheckSettings(sourceEnvelopeId, tx);
       const fields = fieldsByEnvelope.get(sourceEnvelopeId) ?? [];
+      // A signer added from a company signer stays linked to it in the
+      // copy, unless the company signer has since been deleted.
+      const linkedCompanySignerIds = [
+        ...new Set(
+          signers.flatMap((signer) =>
+            signer.companySignerId ? [signer.companySignerId] : [],
+          ),
+        ),
+      ];
+      const existingCompanySignerIds = new Set(
+        linkedCompanySignerIds.length === 0
+          ? []
+          : (
+              await queryMany<{ id: string }>(
+                tx,
+                `
+                  SELECT id FROM company_signers
+                  WHERE id = ANY($1::text[])
+                  FOR KEY SHARE
+                `,
+                [linkedCompanySignerIds],
+              )
+            ).map((row) => row.id),
+      );
       const signerIdBySourceId = new Map(
         signers.map((signer) => [signer.id, randomUUID()] as const),
       );
@@ -1003,9 +1091,10 @@ export async function copyEnvelopeToDraft(
               require_email_code,
               signature_meaning,
               signing_step,
-              role
+              role,
+              company_signer_id
             ) VALUES (
-              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12
+              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12, $13
             )
           `,
           [
@@ -1022,6 +1111,10 @@ export async function copyEnvelopeToDraft(
             signingStepOf(signer),
             // An approver stays an approver in the copy.
             signer.role ?? "signer",
+            signer.companySignerId &&
+            existingCompanySignerIds.has(signer.companySignerId)
+              ? signer.companySignerId
+              : null,
           ],
         );
       }
@@ -1275,6 +1368,7 @@ async function listSignersForEnvelopeIds(
         declined_at AS "declinedAt",
         decline_reason AS "declineReason",
         signature_meaning AS "signatureMeaning",
+        company_signer_id AS "companySignerId",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
       FROM signers
@@ -2369,12 +2463,16 @@ export async function getDraftSignerStepDataForUser(
   const checks = await listSignerCheckSettings(envelopeId, database);
 
   return {
+    companySigners: (await listCompanySigners(database)).map(
+      ({ email, id, jobTitle, name }) => ({ email, id, jobTitle, name }),
+    ),
     copyRecipients: await listCopyRecipientsForEnvelopeId(envelopeId, database),
     envelopeId,
     maxSigners: getMaxSignersPerEnvelope(),
     part11Mode: (await readStoredSettings(database))?.part11Mode ?? false,
     signers: (await listSignersForEnvelopeId(envelopeId, database)).map(
       (signer) => ({
+        companySignerId: signer.companySignerId ?? null,
         email: signer.email,
         hasAccessCode: checks.get(signer.id)?.hasAccessCode ?? false,
         id: signer.id,
@@ -2583,6 +2681,7 @@ export async function getPrepareEnvelopeDataForUser(
     pages,
     pdfUrl: `/api/envelopes/${encodeURIComponent(envelopeId)}/document`,
     signers: signers.map((signer) => ({
+      companySignerId: signer.companySignerId ?? null,
       email: signer.email,
       id: signer.id,
       name: signer.name,
@@ -4482,6 +4581,80 @@ export async function replaceDraftEnvelopeFields(
   }) as ReplaceDraftFieldsResult;
 }
 
+/**
+ * Gives each signer added from a company signer the company signer's saved
+ * name and email, whatever was sent, holding those rows until the
+ * transaction ends so a deletion waits for it.
+ */
+async function applyCompanySigners(
+  signers: { companySignerId: string | null; email: string; name: string }[],
+  copyRecipients: readonly { email: string }[],
+  tx: DbExecutor,
+) {
+  const ids = [
+    ...new Set(
+      signers.flatMap((signer) =>
+        signer.companySignerId ? [signer.companySignerId] : [],
+      ),
+    ),
+  ];
+
+  if (ids.length === 0) {
+    return;
+  }
+
+  const rows = await queryMany<{ email: string; id: string; name: string }>(
+    tx,
+    `
+      SELECT id, name, email
+      FROM company_signers
+      WHERE id = ANY($1::text[])
+      FOR KEY SHARE
+    `,
+    [ids],
+  );
+  const companySigners = new Map(rows.map((row) => [row.id, row] as const));
+
+  for (const signer of signers) {
+    if (!signer.companySignerId) {
+      continue;
+    }
+
+    const companySigner = companySigners.get(signer.companySignerId);
+
+    if (!companySigner) {
+      throw new EnvelopeMutationError(
+        "That company signer no longer exists.",
+        400,
+      );
+    }
+
+    signer.name = companySigner.name;
+    signer.email = companySigner.email;
+  }
+
+  // The saved addresses can clash where the ones sent did not.
+  const emails = new Set<string>();
+
+  for (const signer of signers) {
+    const email = signer.email.toLowerCase();
+
+    if (emails.has(email)) {
+      throw new EnvelopeMutationError(duplicateSignerEmailMessage, 400);
+    }
+
+    emails.add(email);
+  }
+
+  if (
+    copyRecipients.some((recipient) =>
+      emails.has(recipient.email.toLowerCase()),
+    )
+  ) {
+    throw new EnvelopeMutationError(duplicateCopyRecipientEmailMessage, 400);
+  }
+}
+
 export async function replaceDraftEnvelopeSigners(
   userId: string,
   envelopeId: string,
@@ -4595,6 +4768,7 @@ export async function replaceDraftEnvelopeSigners(
           : signer.accessCode === null
             ? null
             : hashAccessCode(signer.accessCode),
+      companySignerId: signer.companySignerId ?? null,
       email: signer.email,
       id: persistedSignerId,
       name: signer.name,
@@ -4608,6 +4782,7 @@ export async function replaceDraftEnvelopeSigners(
 
   await withTransaction(async (tx) => {
     await lockDraftEnvelope(userId, envelopeId, tx);
+    await applyCompanySigners(nextSigners, nextCopyRecipients, tx);
 
     // Copy recipients hold nothing but a name and an address while the
     // envelope is a draft, so they are simply written again below.
@@ -4644,7 +4819,8 @@ export async function replaceDraftEnvelopeSigners(
               require_email_code = COALESCE($9, require_email_code),
               signature_meaning = CASE WHEN $10::boolean THEN $11 ELSE signature_meaning END,
               signing_step = $12,
-              role = $13
+              role = $13,
+              company_signer_id = $14
             WHERE id = $5 AND envelope_id = $6
           `,
           [
@@ -4661,6 +4837,7 @@ export async function replaceDraftEnvelopeSigners(
             signer.signatureMeaning ?? null,
             signer.signingStep,
             signer.role,
+            signer.companySignerId,
           ],
         );
 
@@ -4695,9 +4872,10 @@ export async function replaceDraftEnvelopeSigners(
               require_email_code,
               signature_meaning,
               signing_step,
-              role
+              role,
+              company_signer_id
             ) VALUES (
-              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12
+              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12, $13
             )
           `,
           [
@@ -4713,6 +4891,7 @@ export async function replaceDraftEnvelopeSigners(
             signer.signatureMeaning ?? null,
             signer.signingStep,
             signer.role,
+            signer.companySignerId,
           ],
         );
       }
@@ -4768,6 +4947,7 @@ export async function replaceDraftEnvelopeSigners(
     redirectPath: `/envelopes/${envelopeId}/prepare`,
     signers: (await listSignersForEnvelopeId(envelopeId, database)).map(
       (signer) => ({
+        companySignerId: signer.companySignerId ?? null,
         email: signer.email,
         hasAccessCode: checks.get(signer.id)?.hasAccessCode ?? false,
         id: signer.id,

@@ -1,5 +1,7 @@
 import path from "node:path";
 
+import type { SourceDocumentFormat } from "../types/domain.ts";
+
 const STORAGE_ROOT_SEGMENT = "users";
 const ENVELOPE_ROOT_SEGMENT = "envelopes";
 const TEMPLATE_ROOT_SEGMENT = "templates";
@@ -10,8 +12,9 @@ const LEGACY_INTERNAL_EVIDENCE_FILE_NAME = "internal.json";
 const LEGACY_RECIPIENT_EVIDENCE_FILE_NAME = "recipient.json";
 
 const PENDING_UPLOAD_ROOT_SEGMENT = "uploads";
+// One extension per entry in sourceDocumentFormats.
 const PENDING_UPLOAD_NAME_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$/;
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|docx|doc|odt|rtf)$/;
 
 export type CertificateAudience = "internal" | "recipient";
 
@@ -21,8 +24,9 @@ type EnvelopeStorageIdentity = {
 };
 
 /**
- * Where a user's browser may put a PDF before the app has looked at it.
- * Ends with a slash; the browser adds "<uuid>.pdf". Nothing under this
+ * Where a user's browser may put a document before the app has looked at
+ * it. Ends with a slash; the browser adds "<uuid>.pdf" (or .docx, .doc,
+ * .odt, .rtf for a Word document). Nothing under this
  * prefix is trusted: the app reads the file, validates it, and stores its
  * own copy under the envelope's key.
  */
@@ -40,6 +44,29 @@ export function isPendingUploadKey(key: string, userId: string): boolean {
     key.startsWith(prefix) &&
     PENDING_UPLOAD_NAME_PATTERN.test(key.slice(prefix.length))
   );
+}
+
+/**
+ * The kind of document a pending upload key names, from its extension. Null
+ * for anything that is not shaped like a pending upload key (whose user is
+ * not checked here: use isPendingUploadKey for that). Says nothing about what
+ * the file really holds: that is checked when it is read.
+ */
+export function pendingUploadFormat(key: string): SourceDocumentFormat | null {
+  const [root, userId, name, ...rest] = key.split("/");
+
+  if (
+    root !== PENDING_UPLOAD_ROOT_SEGMENT ||
+    !userId ||
+    name === undefined ||
+    rest.length > 0
+  ) {
+    return null;
+  }
+
+  const match = PENDING_UPLOAD_NAME_PATTERN.exec(name);
+
+  return match ? (match[1] as SourceDocumentFormat) : null;
 }
 
 export function buildEnvelopePrefix(input: EnvelopeStorageIdentity): string {

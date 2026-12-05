@@ -1,13 +1,20 @@
 import { issueSignedToken, type IssuedSignedToken } from "@vercel/blob";
 import { handleUploadPresigned } from "@vercel/blob/client";
 
+import {
+  acceptedSourceFormats,
+  type EnvSource,
+} from "../document-integrations.ts";
 import { MAX_UPLOAD_SIZE_BYTES } from "../types/domain.ts";
-import { isPendingUploadKey } from "./storage-keys.ts";
+import { SOURCE_CONTENT_TYPES } from "./source-document.ts";
+import { isPendingUploadKey, pendingUploadFormat } from "./storage-keys.ts";
 
-// Direct uploads: the browser sends a PDF straight to Vercel Blob instead of
-// through the app, because a request to a Vercel Function is capped at
-// 4.5 MB. The app hands out a signed upload URL that is good for one
-// pathname, PDFs only, up to the upload limit, for a few minutes.
+// Direct uploads: the browser sends a document straight to Vercel Blob
+// instead of through the app, because a request to a Vercel Function is
+// capped at 4.5 MB. The app hands out a signed upload URL that is good for
+// one pathname, of the one kind of document its extension names, up to the
+// upload limit, for a few minutes. Word documents only when this install
+// can convert them.
 //
 // This uses signed URLs rather than Blob client tokens because signed URLs
 // work with either kind of Blob credential (the project's OIDC token or a
@@ -15,7 +22,6 @@ import { isPendingUploadKey } from "./storage-keys.ts";
 // https://vercel.com/docs/vercel-blob/vercel-signed-urls#presigned-uploads
 
 const UPLOAD_URL_LIFETIME_MS = 10 * 60 * 1000;
-const PDF_CONTENT_TYPES = ["application/pdf"];
 // An upload the app never picks up (a closed tab, a failed request) is
 // deleted by Blob itself after a day. One day is the shortest it offers.
 const PENDING_UPLOAD_TTL_DAYS = 1;
@@ -38,6 +44,8 @@ type IssueUploadToken = (options: {
 
 type AuthorizeDirectUploadInput = {
   body: unknown;
+  /** Replaced in tests, to switch Word conversion on or off. */
+  env?: EnvSource;
   /** Replaced in tests, where there is no Blob store to ask. */
   issueToken?: IssueUploadToken;
   request: Request;
@@ -83,12 +91,13 @@ function parseGenerateUrlEvent(body: unknown): GenerateUrlEvent {
 }
 
 /**
- * Answers the Blob SDK's request for somewhere to upload one PDF. Returns
- * the JSON the SDK in the browser expects. The caller must already have
- * checked that the request comes from a signed-in, verified user.
+ * Answers the Blob SDK's request for somewhere to upload one document.
+ * Returns the JSON the SDK in the browser expects. The caller must already
+ * have checked that the request comes from a signed-in, verified user.
  */
 export async function authorizeDirectUpload({
   body,
+  env = process.env,
   issueToken = issueSignedToken,
   request,
   userId,
@@ -108,8 +117,17 @@ export async function authorizeDirectUpload({
         throw new DirectUploadRequestError("Invalid upload destination.");
       }
 
+      const format = pendingUploadFormat(pathname);
+
+      if (!format || !acceptedSourceFormats(env).includes(format)) {
+        throw new DirectUploadRequestError("This file type can't be uploaded.");
+      }
+
+      // What a browser may label this kind of document as. Blob refuses an
+      // upload labelled anything else.
+      const allowedContentTypes = [...SOURCE_CONTENT_TYPES[format]];
       const token = await issueToken({
-        allowedContentTypes: PDF_CONTENT_TYPES,
+        allowedContentTypes,
         maximumSizeInBytes: MAX_UPLOAD_SIZE_BYTES,
         operations: ["put"],
         pathname,
@@ -120,7 +138,7 @@ export async function authorizeDirectUpload({
         token,
         urlOptions: {
           addRandomSuffix: false,
-          allowedContentTypes: PDF_CONTENT_TYPES,
+          allowedContentTypes,
           allowOverwrite: false,
           maximumSizeInBytes: MAX_UPLOAD_SIZE_BYTES,
           ttlDays: PENDING_UPLOAD_TTL_DAYS,

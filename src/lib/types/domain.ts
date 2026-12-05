@@ -10,6 +10,18 @@ export const DEFAULT_MAX_SIGNERS_PER_ENVELOPE = 25;
 /** People who get a copy of the finished document without signing. */
 export const MAX_COPY_RECIPIENTS_PER_ENVELOPE = 10;
 export const MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024;
+/** Files that can be combined into one envelope's document. */
+export const MAX_SOURCE_FILES_PER_ENVELOPE = 10;
+export const sourceDocumentFormats = [
+  "pdf",
+  "docx",
+  "doc",
+  "odt",
+  "rtf",
+] as const;
+export type SourceDocumentFormat = (typeof sourceDocumentFormats)[number];
+export const sourceFileOrigins = ["device", "google-drive"] as const;
+export type SourceFileOrigin = (typeof sourceFileOrigins)[number];
 // A PDF can pack a great many pages into a small file. Each page is a row
 // and is drawn again when the envelope is finished, so there is a limit.
 export const MAX_PDF_PAGES = 1000;
