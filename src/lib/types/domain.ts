@@ -122,7 +122,16 @@ export const signatureMeanings = [
 
 export const auditActorTypes = ["sender", "signer", "system"] as const;
 
-export const downloadFileTypes = ["signed", "evidence"] as const;
+export const downloadFileTypes = [
+  "signed",
+  "evidence",
+  "signature-card",
+] as const;
+
+/** Whether a signer is a private person or represents an organization. */
+export const signerKinds = ["person", "representative"] as const;
+
+export { SIGNER_LANGUAGES } from "../i18n/languages.ts";
 
 export const emailTemplateKinds = [
   "account_closure_request",
@@ -147,6 +156,7 @@ export const emailTemplateKinds = [
 
 export type EnvelopeStatus = (typeof envelopeStatuses)[number];
 export type SignerStatus = (typeof signerStatuses)[number];
+export type SignerKind = (typeof signerKinds)[number];
 export type RecipientRole = (typeof recipientRoles)[number];
 export type FieldType = (typeof fieldTypes)[number];
 export type FieldInputMethod = (typeof fieldInputMethods)[number];

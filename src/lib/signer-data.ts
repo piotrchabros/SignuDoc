@@ -41,6 +41,10 @@ type SignerEnvelopeRow = {
   signerStatus: string;
   /** "signer", or "cc" for someone who only received a copy. */
   role: string;
+  /** "person", or "representative" of an organization. */
+  kind: string;
+  organizationName: string | null;
+  organizationRole: string | null;
 };
 
 function parseEmail(email: unknown): string {
@@ -66,6 +70,9 @@ async function listSignerEnvelopes(
         s.email AS "signerEmail",
         s.status AS "signerStatus",
         s.role AS "role",
+        s.kind AS "kind",
+        s.organization_name AS "organizationName",
+        s.organization_role AS "organizationRole",
         s.signed_at AS "signedAt",
         s.declined_at AS "declinedAt",
         s.decline_reason AS "declineReason",
@@ -86,7 +93,10 @@ async function listSignerEnvelopes(
 export type SignerAddressBookEntry = {
   company: string | null;
   email: string;
+  kind: string;
   name: string;
+  organizationName: string | null;
+  organizationRole: string | null;
   /** Who saved this person to their address book. */
   ownerEmail: string;
   phone: string | null;
@@ -159,6 +169,9 @@ export async function exportSignerData(
           c.name,
           c.email,
           c.company,
+          c.kind,
+          c.organization_name AS "organizationName",
+          c.organization_role AS "organizationRole",
           c.phone,
           owner.email AS "ownerEmail",
           c.created_at AS "savedAt",

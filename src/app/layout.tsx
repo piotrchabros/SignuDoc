@@ -7,7 +7,7 @@ import "./globals.css";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   display: "swap",
-  subsets: ["latin"],
+  subsets: ["latin", "latin-ext"],
   variable: "--font-ui",
   weight: ["400", "500", "600", "700", "800"],
 });

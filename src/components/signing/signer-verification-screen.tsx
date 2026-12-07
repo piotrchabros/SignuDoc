@@ -6,25 +6,61 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Brand } from "@/components/layout/brand";
 import { PublicLegalFooter } from "@/components/layout/public-legal-links";
 import { FieldShell, ShellButton } from "@/components/shared/form-shell";
+import { parseSignerLanguage, type SignerLanguage } from "@/lib/i18n/languages";
+import { signerMessages } from "@/lib/i18n/signer-messages";
 import type { SigningVerificationState } from "@/lib/schemas/signing";
 
 type Method = SigningVerificationState["required"][number];
 
-const METHOD_COPY: Record<Method, { helper: string; label: string }> = {
-  access_code: {
-    helper: "The sender gave you this code separately, for example by phone.",
-    label: "Access code",
-  },
-  account: {
-    helper:
-      "This document is signed with your own account here. Enter the password you sign in with.",
-    label: "Password",
-  },
-  email_code: {
-    helper: "We email a 6-digit code to the address this document was sent to.",
-    label: "Code from your email",
-  },
-};
+type VerificationMessages = ReturnType<typeof signerMessages<"verification">>;
+
+function methodCopy(
+  m: VerificationMessages,
+): Record<Method, { helper: string; label: string }> {
+  return {
+    access_code: { helper: m.accessCodeHelper, label: m.accessCodeLabel },
+    account: { helper: m.passwordHelper, label: m.passwordLabel },
+    email_code: { helper: m.emailCodeHelper, label: m.emailCodeLabel },
+  };
+}
+
+// Server messages the Polish page knows how to say itself.
+const KNOWN_SERVER_ERRORS = [
+  "codeExpired",
+  "codeWrong",
+  "enterCode",
+  "tooManyAccessCodes",
+] as const;
+
+/**
+ * Server messages are English. In another language a known message or
+ * status gets translated text; anything else gets `otherwise`.
+ */
+function describeServerError(
+  language: SignerLanguage,
+  m: VerificationMessages,
+  status: number,
+  message: string | undefined,
+  fallback: string,
+  otherwise: string,
+) {
+  if (language === "en") {
+    return message ?? fallback;
+  }
+
+  const english = signerMessages("verification", "en");
+  const known = KNOWN_SERVER_ERRORS.find((key) => english[key] === message);
+
+  if (known) {
+    return m[known];
+  }
+
+  if (status === 429) {
+    return m.tooManyAttempts;
+  }
+
+  return status >= 500 ? fallback : otherwise;
+}
 
 export function SignerVerificationScreen({
   state,
@@ -33,13 +69,15 @@ export function SignerVerificationScreen({
   state: SigningVerificationState;
   token: string;
 }) {
+  const language = parseSignerLanguage(state.language);
+  const m = signerMessages("verification", language);
   const method = state.pending[0]!;
   const [code, setCode] = useState("");
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(
     state.emailCodeSentAt && method === "email_code"
-      ? `A code was sent to ${state.maskedEmail}.`
+      ? m.codeSent(state.maskedEmail)
       : null,
   );
   const [isChecking, setIsChecking] = useState(false);
@@ -68,16 +106,23 @@ export function SignerVerificationScreen({
       } | null;
 
       if (!response.ok) {
-        setError(payload?.error ?? "The code could not be sent right now.");
+        setError(
+          describeServerError(
+            language,
+            m,
+            response.status,
+            payload?.error,
+            m.sendFailed,
+            m.sendFailed,
+          ),
+        );
         return;
       }
 
       const maskedEmail = payload?.maskedEmail ?? state.maskedEmail;
 
       if (payload?.sent === false) {
-        setNotice(
-          `A code was already sent to ${maskedEmail} less than a minute ago, so no new email went out. Use that code, or send a new one when the countdown on the button ends.`,
-        );
+        setNotice(m.codeAlreadySent(maskedEmail));
         const seconds = Math.max(1, Math.ceil(payload.retryAfterSeconds ?? 60));
 
         setResendAt(Date.now() + seconds * 1000);
@@ -85,13 +130,9 @@ export function SignerVerificationScreen({
         return;
       }
 
-      setNotice(
-        notice
-          ? `A new code was sent to ${maskedEmail}.`
-          : `A code was sent to ${maskedEmail}.`,
-      );
+      setNotice(notice ? m.newCodeSent(maskedEmail) : m.codeSent(maskedEmail));
     } catch {
-      setError("The code could not be sent right now.");
+      setError(m.sendFailed);
     } finally {
       setIsSending(false);
     }
@@ -117,7 +158,16 @@ export function SignerVerificationScreen({
       } | null;
 
       if (!response.ok) {
-        setError(payload?.error ?? "The code could not be checked right now.");
+        setError(
+          describeServerError(
+            language,
+            m,
+            response.status,
+            payload?.error,
+            m.checkFailed,
+            m.checkRejected,
+          ),
+        );
         return;
       }
 
@@ -125,7 +175,7 @@ export function SignerVerificationScreen({
       // document.
       window.location.reload();
     } catch {
-      setError("The code could not be checked right now.");
+      setError(m.checkFailed);
     } finally {
       setIsChecking(false);
     }
@@ -148,9 +198,7 @@ export function SignerVerificationScreen({
 
       setResendAt(null);
       setResendWait(0);
-      setNotice(
-        `A code was sent to ${state.maskedEmail}. If it has not arrived, you can send a new one now.`,
-      );
+      setNotice(m.codeResendReady(state.maskedEmail));
     }
 
     const timer = window.setInterval(tick, 1000);
@@ -161,13 +209,13 @@ export function SignerVerificationScreen({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, [resendAt, state.maskedEmail]);
+  }, [m, resendAt, state.maskedEmail]);
 
-  const copy = METHOD_COPY[method];
+  const copy = methodCopy(m)[method];
   const step = state.required.indexOf(method) + 1;
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col" lang={language}>
       <header>
         <div className="page-width flex items-center py-4">
           <Brand href="/" />
@@ -185,21 +233,20 @@ export function SignerVerificationScreen({
             <ShieldCheckIcon className="size-6" strokeWidth={2.2} />
           </span>
           <h1 className="mt-6 text-[clamp(1.625rem,4vw,2rem)] font-extrabold leading-tight tracking-[-0.03em] text-(--fg)">
-            Confirm it&apos;s you
+            {m.title}
           </h1>
           <p className="mt-3 text-base leading-7 text-(--secondary)">
-            {state.senderName} asked for a check before you open &ldquo;
-            {state.envelopeTitle}&rdquo;.
+            {m.intro(state.senderName, state.envelopeTitle)}
             {state.required.length > 1
-              ? ` Step ${String(step)} of ${String(state.required.length)}.`
+              ? m.step(step, state.required.length)
               : ""}
           </p>
           <form className="mt-8 grid gap-5" onSubmit={handleSubmit}>
             {method === "account" ? (
               <FieldShell
                 autoComplete="username"
-                helper={`The address this document was sent to (${state.maskedEmail}).`}
-                label="Email address"
+                helper={m.emailHelper(state.maskedEmail)}
+                label={m.emailLabel}
                 name="signer-email"
                 onChange={(event) => setEmail(event.target.value)}
                 readOnly={false}
@@ -238,7 +285,7 @@ export function SignerVerificationScreen({
                 loading={isChecking}
                 type="submit"
               >
-                Continue
+                {m.continue}
               </ShellButton>
               {method === "email_code" ? (
                 <ShellButton
@@ -248,17 +295,17 @@ export function SignerVerificationScreen({
                   variant="secondary"
                 >
                   {!notice
-                    ? "Email me a code"
+                    ? m.emailMeCode
                     : resendWait > 0
-                      ? `Send a new code in ${String(resendWait)}s`
-                      : "Send a new code"}
+                      ? m.resendIn(resendWait)
+                      : m.sendNewCode}
                 </ShellButton>
               ) : null}
             </div>
           </form>
         </section>
       </main>
-      <PublicLegalFooter />
+      <PublicLegalFooter language={language} />
     </div>
   );
 }

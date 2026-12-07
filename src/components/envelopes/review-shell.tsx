@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { DocumentThumbnail } from "@/components/shared/document-thumbnail";
@@ -16,6 +17,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { ReviewEnvelopeData } from "@/lib/envelopes";
+import {
+  SIGNER_LANGUAGE_LABELS,
+  type SignerLanguage,
+} from "@/lib/i18n/languages";
 import { PERMITTED_USE_PATH } from "@/lib/permitted-uses";
 import { formatReminderInterval } from "@/lib/services/reminders";
 import {
@@ -34,6 +39,10 @@ type ReviewShellProps = {
   envelopeId: string;
   initialState?: "error";
   record?: ReviewEnvelopeData;
+  /** Whether a signature card is added to the signed PDF. */
+  signatureCard?: boolean;
+  /** The language of what signers see and receive. */
+  signerLanguage?: SignerLanguage;
 };
 
 type ReviewRecordView = {
@@ -93,7 +102,12 @@ export function ReviewShell({
   envelopeId,
   initialState,
   record,
+  signatureCard = true,
+  signerLanguage = "en",
 }: ReviewShellProps) {
+  const router = useRouter();
+  const [isSplittingSteps, setIsSplittingSteps] = useState(false);
+  const [splitError, setSplitError] = useState<string | null>(null);
   const [deadlineDays, setDeadlineDays] = useState<number>(
     DEFAULT_ENVELOPE_DEADLINE_DAYS,
   );
@@ -130,6 +144,39 @@ export function ReviewShell({
     setSendError(null);
     setSendPhase("idle");
     setIsConfirmationOpen(true);
+  }
+
+  async function handleSequential() {
+    if (isSplittingSteps) {
+      return;
+    }
+
+    setSplitError(null);
+    setIsSplittingSteps(true);
+
+    try {
+      const response = await fetch(
+        `/api/envelopes/${envelopeId}/signers/sequential`,
+        { method: "POST" },
+      );
+
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+
+        setSplitError(
+          payload?.error ?? "Couldn't change the signing order. Try again.",
+        );
+        return;
+      }
+
+      router.refresh();
+    } catch {
+      setSplitError("Couldn't change the signing order. Try again.");
+    } finally {
+      setIsSplittingSteps(false);
+    }
   }
 
   async function handleConfirmSend() {
@@ -402,6 +449,27 @@ export function ReviewShell({
             </p>
 
             <div className="well mt-4 p-4">
+              <dl className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-1">
+                  <dt className="text-[0.8125rem] font-semibold text-(--secondary)">
+                    Signers&apos; language
+                  </dt>
+                  <dd className="text-[0.9375rem] font-bold text-(--fg)">
+                    {SIGNER_LANGUAGE_LABELS[signerLanguage].native}
+                  </dd>
+                </div>
+                <div className="grid gap-1">
+                  <dt className="text-[0.8125rem] font-semibold text-(--secondary)">
+                    Signature card
+                  </dt>
+                  <dd className="text-[0.9375rem] font-bold text-(--fg)">
+                    {signatureCard ? "Added to the signed PDF" : "Not added"}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="well mt-4 p-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="grid gap-1.5">
                   <span className="text-[0.8125rem] font-semibold text-(--secondary)">
@@ -486,10 +554,32 @@ export function ReviewShell({
                     : `Each signer proves who they are at ${record.signingProvider.name} and signs with a certificate in their own name. ${signatureLevel === "qualified" ? "A qualified signature needs a qualified certificate, which not every signer has. " : ""}Which type a document needs is a legal question; this is not legal advice.`}
                 </p>
                 {providerLevelBlocked ? (
-                  <p className="notice notice-danger mt-3" role="alert">
-                    These signatures are added one after another, so signers
-                    cannot sign at the same time. Give each signer their own
-                    step, or choose SignuDoc signatures.
+                  <div className="notice notice-danger mt-3" role="alert">
+                    <p>
+                      These signatures are added one after another, so signers
+                      cannot sign at the same time. Give each signer their own
+                      step, or choose SignuDoc signatures.
+                    </p>
+                    {splitError ? (
+                      <p className="mt-2 font-semibold">{splitError}</p>
+                    ) : null}
+                    <div className="mt-3">
+                      <ShellButton
+                        disabled={isSplittingSteps || Boolean(notice)}
+                        loading={isSplittingSteps}
+                        onClick={handleSequential}
+                        variant="secondary"
+                      >
+                        Give each signer their own step
+                      </ShellButton>
+                    </div>
+                  </div>
+                ) : null}
+                {signatureLevel !== "simple" && signatureCard ? (
+                  <p className="mt-3 text-sm leading-6 text-(--secondary)">
+                    The signature card is delivered as a separate PDF, because
+                    pages cannot be added after these signatures without
+                    invalidating them.
                   </p>
                 ) : null}
               </div>

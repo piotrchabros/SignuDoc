@@ -153,6 +153,16 @@ export function buildEnvelopeSignedPdfKey(
   return path.posix.join(buildEnvelopePrefix(input), "final.pdf");
 }
 
+/**
+ * The signature card as a PDF of its own: only for envelopes signed through
+ * a signing provider, whose signed document cannot take more pages.
+ */
+export function buildEnvelopeSignatureCardKey(
+  input: EnvelopeStorageIdentity,
+): string {
+  return path.posix.join(buildEnvelopePrefix(input), "signature-card.pdf");
+}
+
 export function buildEnvelopeCertificateKey(
   input: EnvelopeStorageIdentity & {
     audience: CertificateAudience;

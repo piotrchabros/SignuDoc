@@ -130,12 +130,44 @@ export function buildOpenApiDocument(
               type: "object",
             },
             send: { $ref: "#/components/schemas/SendOptions" },
+            signatureCard: {
+              default: true,
+              description:
+                "Add the signature card to the signed PDF (a separate sealed PDF for advanced and qualified signatures, from files/signature-card).",
+              type: "boolean",
+            },
+            signerLanguage: {
+              default: "en",
+              description:
+                "The language signers see and receive: the signing page, emails and signature card.",
+              enum: ["en", "pl"],
+              type: "string",
+            },
             signers: {
               items: {
                 properties: {
                   accessCode: { maxLength: 64, minLength: 4, type: "string" },
                   email: { format: "email", type: "string" },
+                  kind: {
+                    default: "person",
+                    description:
+                      "person: a private person. representative: someone who signs for an organization, which needs organizationName.",
+                    enum: ["person", "representative"],
+                    type: "string",
+                  },
                   name: personNameSchema,
+                  organizationName: {
+                    description:
+                      "The organization a representative signs for. Required for a representative.",
+                    maxLength: 160,
+                    type: "string",
+                  },
+                  organizationRole: {
+                    description:
+                      "The representative's position, such as Director.",
+                    maxLength: 120,
+                    type: "string",
+                  },
                   ref: {
                     description: "Your name for this signer, used by fields.",
                     pattern: "^[A-Za-z0-9._:-]{1,64}$",
@@ -586,7 +618,10 @@ export function buildOpenApiDocument(
               in: "path",
               name: "file",
               required: true,
-              schema: { enum: ["signed", "certificate"], type: "string" },
+              schema: {
+                enum: ["signed", "certificate", "signature-card"],
+                type: "string",
+              },
             },
           ],
           responses: {
@@ -596,7 +631,8 @@ export function buildOpenApiDocument(
             },
             ...errors,
           },
-          summary: "Download the signed PDF or the certificate of completion",
+          summary:
+            "Download the signed PDF, the certificate of completion or the signature card",
         },
       },
       "/envelopes/{id}/remind": {

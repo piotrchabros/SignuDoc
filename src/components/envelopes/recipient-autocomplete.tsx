@@ -2,10 +2,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import type { SignerKind } from "@/lib/types/domain";
+
 export type ContactSuggestion = {
   name: string;
   email: string;
   company: string | null;
+  /** A private person, or someone who represents an organization. */
+  kind: SignerKind;
+  organizationName: string | null;
+  organizationRole: string | null;
   ownerName: string | null;
   editable: boolean;
 };
@@ -46,6 +52,10 @@ export function useContactSuggestions(
             name: contact.name,
             email: contact.email,
             company: contact.company ?? null,
+            kind:
+              contact.kind === "representative" ? "representative" : "person",
+            organizationName: contact.organizationName ?? null,
+            organizationRole: contact.organizationRole ?? null,
             ownerName: contact.ownerName ?? null,
             editable: contact.editable,
           })),
@@ -109,10 +119,10 @@ export function RecipientSuggestions({
         >
           <span className="font-semibold">
             {suggestion.name}
-            {suggestion.company ? (
+            {suggestion.organizationName || suggestion.company ? (
               <span className="font-normal text-(--fg-muted)">
                 {" "}
-                · {suggestion.company}
+                · {suggestion.organizationName ?? suggestion.company}
               </span>
             ) : null}
           </span>

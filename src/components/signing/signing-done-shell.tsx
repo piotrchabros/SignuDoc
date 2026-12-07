@@ -1,7 +1,7 @@
 import { Brand } from "@/components/layout/brand";
 import { PublicLegalFooter } from "@/components/layout/public-legal-links";
-
-const fallbackEnvelopeTitle = "this document";
+import type { SignerLanguage } from "@/lib/i18n/languages";
+import { signerMessages } from "@/lib/i18n/signer-messages";
 
 type SigningDoneShellProps = {
   /** An approver approved, rather than a signer signing. */
@@ -9,20 +9,23 @@ type SigningDoneShellProps = {
   /** Shown inside another app's page, which carries on from here. */
   embedded?: boolean;
   envelopeTitle?: string | null;
+  language?: SignerLanguage;
 };
 
 export function SigningDoneShell({
   approved = false,
   embedded = false,
   envelopeTitle,
+  language = "en",
 }: SigningDoneShellProps) {
+  const m = signerMessages("common", language);
   const resolvedEnvelopeTitle =
     envelopeTitle && envelopeTitle.trim().length > 0
       ? envelopeTitle.trim()
-      : fallbackEnvelopeTitle;
+      : m.doneFallbackTitle;
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col" lang={language}>
       <header>
         <div className="page-width flex items-center py-4">
           <Brand href="/" />
@@ -55,28 +58,27 @@ export function SigningDoneShell({
           </div>
 
           <h1 className="mt-7 text-[clamp(1.875rem,4.5vw,2.375rem)] font-extrabold tracking-[-0.035em] text-(--fg)">
-            You&apos;re all done.
+            {m.doneTitle}
           </h1>
           <p className="mx-auto mt-4 max-w-[480px] text-base leading-7 text-(--secondary)">
-            Your {approved ? "approval" : "signature"} has been recorded for{" "}
+            {m.doneRecordedPrefix(approved)}
             <span className="font-bold text-(--fg)">
-              &quot;{resolvedEnvelopeTitle}&quot;
+              {m.doneQuotedTitle(resolvedEnvelopeTitle)}
             </span>
-            .
+            {approved ? m.doneApprovedSuffix : m.doneSignedSuffix}
           </p>
           <p className="mx-auto mt-3 max-w-[480px] text-base leading-7 text-(--secondary)">
-            You&apos;ll receive an email with the signed document once all
-            parties have signed.
+            {m.doneEmailNote}
           </p>
           {embedded ? null : (
             <p className="mt-8 inline-flex rounded-full bg-(--surface) px-4 py-2 text-sm font-semibold text-(--secondary)">
-              You can close this tab.
+              {m.doneCloseTab}
             </p>
           )}
         </section>
       </main>
 
-      <PublicLegalFooter />
+      <PublicLegalFooter language={language} />
     </div>
   );
 }

@@ -4,6 +4,8 @@ import type {
   SigningPayload,
   SigningVerificationState,
 } from "@/lib/schemas/signing";
+import type { SignerLanguage } from "@/lib/i18n/languages";
+import { signerMessages } from "@/lib/i18n/signer-messages";
 import { EmbedParentMessage } from "./embed-parent-message";
 import { SignerVerificationScreen } from "./signer-verification-screen";
 import { SigningStateScreen } from "./signing-state-screen";
@@ -22,6 +24,8 @@ type SigningShellProps = {
    */
   embedOrigin?: string | null;
   initialState?: SigningUnavailableState;
+  /** The language of the screen shown when the link cannot be used. */
+  language?: SignerLanguage;
   record?: SigningPayload;
   /** Set when the signer came back from a signing provider without signing. */
   signatureProblem?: ProviderSignatureProblem | null;
@@ -29,44 +33,43 @@ type SigningShellProps = {
   verification?: SigningVerificationState;
 };
 
-const tokenStateCopy: Record<
-  SigningUnavailableState,
-  { description: string; title: string }
-> = {
-  error: {
-    title: "Something went wrong. Please try again.",
-    description:
-      "We couldn't load this document right now. Reload the page or request a fresh signing link from the sender.",
-  },
-  expired: {
-    title: "This link has expired",
-    description: "Request a new signing link from the sender.",
-  },
-  "already-signed": {
-    title: "You've already finished",
-    description:
-      "You already signed or approved this document. No further action is needed.",
-  },
-  completed: {
-    title: "This envelope has been completed",
-    description:
-      "Everyone has signed this document. No further action is needed.",
-  },
-  voided: {
-    title: "This envelope has been voided",
-    description:
-      "The sender cancelled this document. No further action is needed.",
-  },
-  declined: {
-    title: "This envelope has been declined",
-    description:
-      "A signer declined, or an approver rejected, this document. No further action is needed.",
-  },
-};
+type CommonMessages = ReturnType<typeof signerMessages<"common">>;
+
+function tokenStateCopy(
+  m: CommonMessages,
+): Record<SigningUnavailableState, { description: string; title: string }> {
+  return {
+    error: {
+      title: m.stateErrorTitle,
+      description: m.stateErrorDescription,
+    },
+    expired: {
+      title: m.stateExpiredTitle,
+      description: m.stateExpiredDescription,
+    },
+    "already-signed": {
+      title: m.stateAlreadySignedTitle,
+      description: m.stateAlreadySignedDescription,
+    },
+    completed: {
+      title: m.stateCompletedTitle,
+      description: m.stateCompletedDescription,
+    },
+    voided: {
+      title: m.stateVoidedTitle,
+      description: m.stateVoidedDescription,
+    },
+    declined: {
+      title: m.stateDeclinedTitle,
+      description: m.stateDeclinedDescription,
+    },
+  };
+}
 
 export function SigningShell({
   embedOrigin = null,
   initialState,
+  language = "en",
   record,
   signatureProblem,
   token,
@@ -87,7 +90,8 @@ export function SigningShell({
   }
 
   const state = initialState ?? "error";
-  const tokenState = tokenStateCopy[state];
+  const m = signerMessages("common", language);
+  const tokenState = tokenStateCopy(m)[state];
 
   return (
     <>
@@ -100,9 +104,10 @@ export function SigningShell({
       <SigningStateScreen
         description={
           embedOrigin && state === "expired"
-            ? "Ask the app you are using for a new signing link."
+            ? m.stateExpiredEmbeddedDescription
             : tokenState.description
         }
+        language={language}
         title={tokenState.title}
       />
     </>

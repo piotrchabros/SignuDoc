@@ -10,9 +10,10 @@ import { writeSamplePdf } from "./support/sample-pdf";
 // signer, and a new signer can be saved to the contacts from the wizard.
 
 const SAVED = {
-  company: "Pickering Supplies",
   email: "petra.pickering@example.com",
   name: "Petra Pickering",
+  organizationName: "Pickering Supplies",
+  organizationRole: "Purchasing lead",
 };
 const NEW = { email: "nora.newcontact@example.com", name: "Nora Newcontact" };
 
@@ -69,7 +70,14 @@ test("a saved contact is offered as a signer, and a new signer is saved to the c
 
     await dialog.getByLabel("Name").fill(SAVED.name);
     await dialog.getByLabel("Email").fill(SAVED.email);
-    await dialog.getByLabel("Company (optional)").fill(SAVED.company);
+    await dialog
+      .getByRole("group", { name: "Kind of contact" })
+      .getByRole("button", { name: "Organization representative" })
+      .click();
+    await dialog.getByLabel("Organization name").fill(SAVED.organizationName);
+    await dialog
+      .getByLabel("Role or position (optional)")
+      .fill(SAVED.organizationRole);
     await dialog.getByRole("button", { name: "Save contact" }).click();
     await expect(dialog).toBeHidden();
 
@@ -78,7 +86,9 @@ test("a saved contact is offered as a signer, and a new signer is saved to the c
     await expect(contacts).toContainText(SAVED.name);
     await expect(contacts).toContainText(SAVED.email);
 
-    await page.getByLabel("Search contacts").fill("pickering");
+    await expect(contacts).toContainText(SAVED.organizationName);
+
+    await page.getByLabel("Search contacts").fill("supplies");
     await expect(contacts.getByRole("listitem")).toHaveCount(1);
   });
 
@@ -103,6 +113,18 @@ test("a saved contact is offered as a signer, and a new signer is saved to the c
     await expect(page.getByLabel("Signer 1 name")).toHaveValue(SAVED.name);
     await expect(page.getByLabel("Signer 1 email")).toHaveValue(SAVED.email);
     await expect(suggestions).toBeHidden();
+    // The contact represents an organization, and so does the signer.
+    await expect(
+      page
+        .getByRole("radiogroup", { name: "Signer 1 kind" })
+        .getByRole("radio", { name: "Organization representative" }),
+    ).toBeChecked();
+    await expect(page.getByLabel("Signer 1 organization name")).toHaveValue(
+      SAVED.organizationName,
+    );
+    await expect(page.getByLabel("Signer 1 position")).toHaveValue(
+      SAVED.organizationRole,
+    );
     // Already a contact, so there is nothing to save.
     await expect(page.getByLabel("Save signer 1 to contacts")).toHaveCount(0);
   });

@@ -9,6 +9,7 @@ import type { SignerRecord } from "../schemas/signer.ts";
 import {
   computeAuditFingerprint,
   describeAuditActor,
+  finalizeEnvelope,
   findTypedValueTooLongForField,
   renderEnvelopeCertificatePdf,
   renderFinalizedEnvelopePdf,
@@ -16,6 +17,8 @@ import {
 } from "./pdf-finalize.ts";
 import { embedTextFaces } from "./pdf-fonts.ts";
 import { sha256Hex } from "./pdf-seal.ts";
+import { finishSignerSignedPdf } from "./seal-identity.ts";
+import type { SignatureCardData } from "./signature-card.ts";
 import type { StorageService } from "./storage.ts";
 
 // Names and values outside Windows-1252 used to fail the whole signing with
@@ -1081,4 +1084,315 @@ test("the new wording leaves the audit fingerprint of a captured email unchanged
     ]),
     "876cbd8661559c69681db5458f3baf2f8e1c8ccc4c43c9352691608e68b61c32",
   );
+});
+
+function makeSignatureCard(
+  envelope: EnvelopeRecord,
+  signers: SignerRecord[],
+): SignatureCardData {
+  return {
+    brandColor: null,
+    completedAt: envelope.completedAt!,
+    documentTitle: envelope.title,
+    envelopeId: envelope.id,
+    language: "en",
+    logo: null,
+    originalSha256: envelope.sourcePdfHash,
+    productName: "SignuDoc",
+    sender: { email: "sender@example.com", name: "Sender", organization: null },
+    sentAt: envelope.sentAt!,
+    signers: signers.map((signer, index) => ({
+      action: "signed" as const,
+      actedAt: signer.signedAt!,
+      authMethods: ["email_link" as const],
+      email: signer.email,
+      ipAddress: "203.0.113.7",
+      kind: "person" as const,
+      name: signer.name,
+      order: index + 1,
+      organizationName: null,
+      organizationRole: null,
+      role: "signer" as const,
+      signature: { kind: "typed" as const, text: signer.name },
+      step: index + 1,
+      userAgentSummary: "Chrome 131 · Windows",
+    })),
+    verifyUrl: null,
+  };
+}
+
+async function extractPageTexts(pdfBytes: Uint8Array): Promise<string[]> {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const document = await pdfjs.getDocument({
+    data: new Uint8Array(pdfBytes),
+    useSystemFonts: false,
+    verbosity: 0,
+  }).promise;
+  const pages: string[] = [];
+
+  for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
+    const page = await document.getPage(pageNumber);
+    const content = await page.getTextContent();
+
+    pages.push(
+      content.items
+        .map((item: { str?: string }) => item.str ?? "")
+        .join(" ")
+        .replace(/\s+/g, " "),
+    );
+  }
+
+  await document.destroy();
+
+  return pages;
+}
+
+/** A store that keeps what is put, and reads the source from the fixture. */
+function makeRecordingStorage(sourcePdf: StorageService) {
+  const stored = new Map<string, Uint8Array>();
+  const deleted: string[] = [];
+  const storageService = {
+    deleteObject: async (key: string) => {
+      deleted.push(key);
+      stored.delete(key);
+    },
+    getObject: sourcePdf.getObject,
+    putObject: async (input: { body: Uint8Array; key: string }) => {
+      stored.set(input.key, input.body);
+
+      return { bucketName: "bucket", key: input.key };
+    },
+  } as unknown as StorageService;
+
+  return { deleted, storageService, stored };
+}
+
+test("the signature card is appended as the last page of the signed PDF", async () => {
+  const fixture = await makeFixture();
+  const pdfBytes = await renderFinalizedEnvelopePdf(
+    {
+      auditEvents: fixture.auditEvents,
+      completedAt: fixture.envelope.completedAt!,
+      envelope: fixture.envelope,
+      fields: fixture.fields,
+      pages: [],
+      signatureCard: makeSignatureCard(fixture.envelope, fixture.signers),
+      signers: fixture.signers,
+      sourcePdfKey: fixture.envelope.sourcePdfKey,
+    },
+    { seal: saveUnsealed, storageService: fixture.storageService },
+  );
+  const pages = await extractPageTexts(pdfBytes);
+
+  assert.equal(pages.length, fixture.envelope.pageCount + 1);
+  assert.ok(pages.at(-1)!.includes("Signature card"));
+  assert.ok(pages.at(-1)!.includes(SIGNER_NAME));
+  assert.ok(!pages[0]!.includes("Signature card"));
+});
+
+test("the signature card comes after the audit trail when both are added", async () => {
+  const fixture = await makeFixture();
+  const pdfBytes = await renderFinalizedEnvelopePdf(
+    {
+      auditEvents: fixture.auditEvents,
+      completedAt: fixture.envelope.completedAt!,
+      envelope: fixture.envelope,
+      fields: fixture.fields,
+      includeAuditTrail: true,
+      pages: [],
+      signatureCard: makeSignatureCard(fixture.envelope, fixture.signers),
+      signers: fixture.signers,
+      sourcePdfKey: fixture.envelope.sourcePdfKey,
+    },
+    { seal: saveUnsealed, storageService: fixture.storageService },
+  );
+  const pages = await extractPageTexts(pdfBytes);
+
+  assert.ok(pages.length >= fixture.envelope.pageCount + 2);
+  assert.ok(pages.at(-1)!.includes("Signature card"));
+  assert.ok(pages.slice(0, -1).some((page) => page.includes("Audit events")));
+});
+
+test("without a signature card the page count is unchanged", async () => {
+  const fixture = await makeFixture();
+  const pdfBytes = await renderFinalizedEnvelopePdf(
+    {
+      auditEvents: fixture.auditEvents,
+      completedAt: fixture.envelope.completedAt!,
+      envelope: fixture.envelope,
+      fields: fixture.fields,
+      pages: [],
+      signatureCard: null,
+      signers: fixture.signers,
+      sourcePdfKey: fixture.envelope.sourcePdfKey,
+    },
+    { seal: saveUnsealed, storageService: fixture.storageService },
+  );
+  const reloaded = await PDFDocument.load(pdfBytes);
+
+  assert.equal(reloaded.getPageCount(), fixture.envelope.pageCount);
+});
+
+test("finalizing with a card appends it and stores no separate card", async () => {
+  const fixture = await makeFixture();
+  const storage = makeRecordingStorage(fixture.storageService);
+  const artifacts = await finalizeEnvelope(
+    {
+      auditEvents: fixture.auditEvents,
+      envelope: fixture.envelope,
+      fields: fixture.fields,
+      pages: [],
+      signatureCard: makeSignatureCard(fixture.envelope, fixture.signers),
+      signers: fixture.signers,
+      sourcePdf: { bucketName: "bucket", key: fixture.envelope.sourcePdfKey },
+    },
+    { seal: saveUnsealed, storageService: storage.storageService },
+  );
+  const reloaded = await PDFDocument.load(artifacts.signedPdf.body);
+
+  assert.equal(artifacts.signatureCard, null);
+  assert.equal(reloaded.getPageCount(), fixture.envelope.pageCount + 1);
+  assert.ok(
+    ![...storage.stored.keys()].some((key) =>
+      key.endsWith("signature-card.pdf"),
+    ),
+  );
+});
+
+test("a provider-signed revision is kept as signed and gets a separate card", async () => {
+  const fixture = await makeFixture();
+  const storage = makeRecordingStorage(fixture.storageService);
+  const revisionDocument = await PDFDocument.create();
+
+  revisionDocument.addPage([612, 792]);
+  revisionDocument.addPage([612, 792]);
+
+  const revision = await revisionDocument.save({ useObjectStreams: false });
+  const card = makeSignatureCard(fixture.envelope, fixture.signers);
+  const sealPurposes: string[] = [];
+  const artifacts = await finalizeEnvelope(
+    {
+      auditEvents: fixture.auditEvents,
+      envelope: fixture.envelope,
+      fields: fixture.fields,
+      pages: [],
+      signatureCard: { ...card, completedAt: 0 },
+      signers: fixture.signers,
+      sourcePdf: { bucketName: "bucket", key: fixture.envelope.sourcePdfKey },
+    },
+    {
+      seal: (pdfDocument, purpose) => {
+        sealPurposes.push(purpose);
+
+        return pdfDocument.save();
+      },
+      signedRevision: revision,
+      storageService: storage.storageService,
+    },
+  );
+
+  assert.deepEqual(
+    artifacts.signedPdf.body,
+    await finishSignerSignedPdf(revision),
+  );
+  assert.ok(artifacts.signatureCard);
+  assert.equal(
+    artifacts.signatureCard.key,
+    `users/${fixture.envelope.userId}/envelopes/${fixture.envelope.id}/signature-card.pdf`,
+  );
+  assert.equal(
+    artifacts.signatureCard.sha256,
+    sha256Hex(artifacts.signatureCard.body),
+  );
+  assert.deepEqual(
+    storage.stored.get(artifacts.signatureCard.key),
+    artifacts.signatureCard.body,
+  );
+  // Two certificates and the card, all with the certificate seal.
+  assert.deepEqual(sealPurposes, ["certificate", "certificate", "certificate"]);
+
+  const cardPages = await extractPageTexts(artifacts.signatureCard.body);
+
+  assert.ok(cardPages[0]!.includes("Signature card"));
+  assert.ok(cardPages[0]!.includes(SIGNER_NAME));
+  // completedAt is the finalize time, not what the caller passed.
+  assert.ok(!cardPages.join(" ").includes("1970"));
+});
+
+test("a failed finalize removes the separate signature card too", async () => {
+  const fixture = await makeFixture();
+  const storage = makeRecordingStorage(fixture.storageService);
+  const revisionDocument = await PDFDocument.create();
+
+  revisionDocument.addPage([612, 792]);
+
+  const revision = await revisionDocument.save({ useObjectStreams: false });
+  const putObject = storage.storageService.putObject;
+  let puts = 0;
+
+  // The card is stored second, after the signed PDF; the certificate
+  // after it fails.
+  await assert.rejects(
+    finalizeEnvelope(
+      {
+        auditEvents: fixture.auditEvents,
+        envelope: fixture.envelope,
+        fields: fixture.fields,
+        pages: [],
+        signatureCard: makeSignatureCard(fixture.envelope, fixture.signers),
+        signers: fixture.signers,
+        sourcePdf: {
+          bucketName: "bucket",
+          key: fixture.envelope.sourcePdfKey,
+        },
+      },
+      {
+        seal: (pdfDocument) => pdfDocument.save(),
+        signedRevision: revision,
+        storageService: {
+          ...storage.storageService,
+          putObject: async (input: Parameters<typeof putObject>[0]) => {
+            puts += 1;
+
+            if (puts === 3) {
+              throw new Error("store unavailable");
+            }
+
+            return putObject(input);
+          },
+        } as StorageService,
+      },
+    ),
+    /store unavailable/,
+  );
+  assert.equal(storage.stored.size, 0);
+  assert.ok(storage.deleted.some((key) => key.endsWith("signature-card.pdf")));
+});
+
+test("the certificate names the organization a representative signed for", async () => {
+  const fixture = await makeFixture();
+  const signers: SignerRecord[] = fixture.signers.map((signer, index) =>
+    index === 0
+      ? {
+          ...signer,
+          kind: "representative",
+          organizationName: "Łódzkie Zakłady sp. z o.o.",
+          organizationRole: "Prezes zarządu",
+        }
+      : signer,
+  );
+  const pdfBytes = await renderEnvelopeCertificatePdf(
+    {
+      auditEvents: fixture.auditEvents,
+      envelope: fixture.envelope,
+      signers,
+    },
+    { seal: saveUnsealed },
+  );
+  const text = (await extractText(pdfBytes)).replace(/\s+/g, " ");
+
+  assert.ok(
+    text.includes("Representing: Łódzkie Zakłady sp. z o.o. — Prezes zarządu"),
+  );
+  assert.equal(text.match(/Representing:/g)?.length, 1);
 });

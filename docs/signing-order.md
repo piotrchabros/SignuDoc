@@ -20,6 +20,15 @@ Ticking it for every signer puts them all in step 1. Removing or moving a signer
 
 A template keeps each role's step, so roles that signed at the same time still do when the template is used. A template saved before steps existed signs one role after the other.
 
+## In the web app
+
+The wizard starts with **everyone signs at the same time**: every signer is in step 1. To sign one after the other, or in groups, turn on the **Set signing order** switch on the signers page, which shows each signer's step and **Sign at the same time as Signer N**.
+
+- **Part 11 mode** turns the switch on and locks it: Part 11 envelopes are signed one after the other (see below).
+- With an advanced or qualified provider signature, the page shows a hint that the signers must sign one after the other, and the review page has a button that turns the order on. The send is refused until it is on.
+- A **company signer** added in step 1 is a signer like any other when the order is off, and is added last when the order is on.
+- **The API is unchanged.** Without `step`, signers sign one after the other. Templates and bulk send keep their own order as before.
+
 ## What happens along the way
 
 - **Invitations.** Sending invites everyone in the first step. If the first invitation cannot be sent, nothing is sent and the envelope stays a draft. Once one has gone out, the envelope is out for signature; a later one that fails is logged, and a reminder sends that signer a new link.

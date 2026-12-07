@@ -29,6 +29,7 @@ import {
   useTemplateSchema,
   type TemplateRole,
 } from "./schemas/template.ts";
+import type { SignerLanguage } from "./i18n/languages.ts";
 import { buildTemplatePdfKey } from "./services/storage-keys.ts";
 import { normalizeSigningSteps } from "./signing-steps.ts";
 import {
@@ -90,6 +91,8 @@ type TemplateRow = {
   name: string;
   pageCount: number;
   roles: unknown;
+  signatureCard: boolean;
+  signerLanguage: SignerLanguage;
   sourcePdfFilename: string;
   sourcePdfKey: string;
 };
@@ -129,6 +132,8 @@ const TEMPLATE_COLUMNS = `
   page_count AS "pageCount",
   roles,
   fields,
+  signer_language AS "signerLanguage",
+  signature_card AS "signatureCard",
   source_pdf_key AS "sourcePdfKey",
   source_pdf_filename AS "sourcePdfFilename",
   created_at AS "createdAt"
@@ -452,6 +457,21 @@ export async function saveEnvelopeAsTemplate(
     throw error;
   }
 
+  // The envelope's own choices travel with the template.
+  const options = await queryOne<{
+    signatureCard: boolean;
+    signerLanguage: SignerLanguage;
+  }>(
+    database,
+    `
+      SELECT signer_language AS "signerLanguage",
+             signature_card AS "signatureCard"
+      FROM envelopes
+      WHERE id = $1 AND user_id = $2
+    `,
+    [envelopeId, userId],
+  );
+
   const templateId = randomUUID();
   const sourcePdfKey = buildTemplatePdfKey({ templateId, userId });
   const now = Math.floor(Date.now() / 1000);
@@ -483,9 +503,11 @@ export async function saveEnvelopeAsTemplate(
             page_count,
             roles,
             fields,
+            signer_language,
+            signature_card,
             created_at,
             updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $10)
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $12)
         `,
         [
           templateId,
@@ -497,6 +519,8 @@ export async function saveEnvelopeAsTemplate(
           envelope.pageCount,
           JSON.stringify(roles),
           JSON.stringify(fields),
+          options?.signerLanguage ?? "en",
+          options?.signatureCard ?? true,
           now,
         ],
       );
@@ -571,6 +595,8 @@ export async function createDraftFromTemplate(
         contentType: "application/pdf",
         filename: template.sourcePdfFilename,
       },
+      signatureCard: template.signatureCard,
+      signerLanguage: template.signerLanguage,
       title: parsedInput.title,
     },
     { database, storageService },

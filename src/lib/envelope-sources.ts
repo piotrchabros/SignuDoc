@@ -4,6 +4,8 @@ import type { DbExecutor } from "./db/connection.ts";
 import type { GotenbergConfig } from "./document-integrations.ts";
 import { sanitizeFileNameSegment } from "./downloads.ts";
 import { envelopeTitleSchema } from "./schemas/common.ts";
+import { type SignerLanguage } from "./i18n/languages.ts";
+import { envelopeOptionsSchema } from "./schemas/envelope.ts";
 import { createEnvelopeFromFilesSchema } from "./schemas/upload.ts";
 import {
   DocumentImportError,
@@ -27,6 +29,7 @@ import {
   MAX_REQUEST_BODY_BYTES,
   MAX_SOURCE_FILES_PER_ENVELOPE,
   MAX_UPLOAD_SIZE_BYTES,
+  SIGNER_LANGUAGES,
   type SourceDocumentFormat,
   type SourceFileOrigin,
 } from "./types/domain.ts";
@@ -51,9 +54,16 @@ export type EnvelopeSource = {
   read: () => Promise<SourceFileBody>;
 };
 
+/** The envelope options chosen with the upload, defaults filled in. */
+export type CreateEnvelopeOptions = {
+  signatureCard: boolean;
+  signerLanguage: SignerLanguage;
+};
+
 export type CreateEnvelopeRequest = {
   /** Deletes every pending file named in the request. Never throws. */
   cleanUp: () => Promise<void>;
+  options: CreateEnvelopeOptions;
   sources: EnvelopeSource[];
   title: string;
 };
@@ -128,8 +138,15 @@ async function readFormRequest(
     return invalidRequest(getPdfImportErrorMessage("too_many_files"));
   }
 
+  const options = readFormOptions(formData);
+
+  if (!options) {
+    return invalidRequest();
+  }
+
   return {
     cleanUp: async () => undefined,
+    options,
     sources: uploadedFiles.map((file) => ({
       origin: "device",
       read: async () => ({
@@ -142,8 +159,43 @@ async function readFormRequest(
   };
 }
 
+// Form fields are text: "true" or "false" for the signature card. Left out
+// means the default; anything else is refused.
+const formOptionsSchema = z.object({
+  signatureCard: z.enum(["true", "false"]).optional(),
+  signerLanguage: z.enum(SIGNER_LANGUAGES).optional(),
+});
+
+function readFormOptions(formData: FormData): CreateEnvelopeOptions | null {
+  const field = (name: string) => {
+    const value = formData.get(name);
+
+    return typeof value === "string" && value.trim() !== ""
+      ? value.trim()
+      : undefined;
+  };
+  const parsed = formOptionsSchema.safeParse({
+    signatureCard: field("signatureCard"),
+    signerLanguage: field("signerLanguage"),
+  });
+
+  if (!parsed.success) {
+    return null;
+  }
+
+  return envelopeOptionsSchema.parse({
+    signatureCard:
+      parsed.data.signatureCard === undefined
+        ? undefined
+        : parsed.data.signatureCard === "true",
+    signerLanguage: parsed.data.signerLanguage,
+  });
+}
+
 const singleUploadRequestSchema = z.object({
   filename: z.string().trim().min(1).max(255),
+  signatureCard: z.boolean().optional(),
+  signerLanguage: z.enum(SIGNER_LANGUAGES).optional(),
   title: envelopeTitleSchema,
   uploadKey: z.string().min(1).max(512),
 });
@@ -156,7 +208,9 @@ type PendingFile = {
 
 function parsePendingFiles(
   body: unknown,
-): { files: PendingFile[]; title: string } | Response {
+):
+  | { files: PendingFile[]; options: CreateEnvelopeOptions; title: string }
+  | Response {
   const hasFileList =
     typeof body === "object" && body !== null && "files" in body;
 
@@ -183,6 +237,10 @@ function parsePendingFiles(
         origin: file.origin ?? "device",
         uploadKey: file.uploadKey,
       })),
+      options: envelopeOptionsSchema.parse({
+        signatureCard: parsed.data.signatureCard,
+        signerLanguage: parsed.data.signerLanguage,
+      }),
       title: parsed.data.title,
     };
   }
@@ -205,6 +263,10 @@ function parsePendingFiles(
         uploadKey: parsed.data.uploadKey,
       },
     ],
+    options: envelopeOptionsSchema.parse({
+      signatureCard: parsed.data.signatureCard,
+      signerLanguage: parsed.data.signerLanguage,
+    }),
     title: parsed.data.title,
   };
 }
@@ -280,6 +342,7 @@ async function readPendingFilesRequest(
         ),
       );
     },
+    options: parsed.options,
     sources: parsed.files.map((file) => ({
       key: file.uploadKey,
       origin: file.origin,

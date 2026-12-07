@@ -1,4 +1,6 @@
 import { SIGNUDOC_NAME, type Branding } from "../branding.ts";
+import { type SignerLanguage } from "../i18n/languages.ts";
+import { signerMessages } from "../i18n/signer-messages/index.ts";
 import { getEnv, type EnvSource } from "../utils/env.ts";
 import { escapeHtml } from "../utils/html.ts";
 import { requireConfigValue } from "./service-config.ts";
@@ -8,6 +10,16 @@ type EmailBodyContent = {
   textBody: string;
 };
 
+type FooterOptions = { language?: SignerLanguage };
+
+// No environment variable is called "language", so its presence tells the
+// options object from an environment.
+function isFooterOptions(
+  value: EnvSource | FooterOptions,
+): value is FooterOptions {
+  return "language" in value;
+}
+
 type FooterLink = {
   label: string;
   url: string;
@@ -15,15 +27,20 @@ type FooterLink = {
 
 // Links may be pages on this site ("/terms") or the organization's own
 // absolute URLs. Either way the email gets an absolute URL.
-function buildFooterLinks(branding: Branding, env: EnvSource): FooterLink[] {
+function buildFooterLinks(
+  branding: Branding,
+  env: EnvSource,
+  language: SignerLanguage,
+): FooterLink[] {
+  const m = signerMessages("emails", language);
   const candidates: Array<[label: string, url: string | null]> = [
-    ["Terms of Service", branding.termsUrl],
+    [m.footerTerms, branding.termsUrl],
     // Without the organization's own policy, the notice built from the
     // install's settings.
     branding.privacyUrl || branding.hosted
-      ? ["Privacy Policy", branding.privacyUrl]
-      : ["Privacy notice", getEnv(env).appUrl ? "/signer-privacy" : null],
-    ["Contact", branding.contactUrl],
+      ? [m.footerPrivacyPolicy, branding.privacyUrl]
+      : [m.footerPrivacyNotice, getEnv(env).appUrl ? "/signer-privacy" : null],
+    [m.footerContact, branding.contactUrl],
   ];
   const links = candidates.filter((candidate): candidate is [string, string] =>
     Boolean(candidate[1]),
@@ -69,13 +86,22 @@ function buildLogoHeader(branding: Branding, env: EnvSource): string {
  * footer also names the organization's support address and says the message
  * was sent with SignuDoc, and the organization's logo, when it has one,
  * goes at the top.
+ *
+ * The footer's wording follows `language` (English by default). It can be
+ * given as `{ language }` in place of the environment, or after it.
  */
 export function withUserEmailLegalFooter(
   input: EmailBodyContent,
   branding: Branding,
-  env: EnvSource = process.env,
+  envOrOptions: EnvSource | FooterOptions = process.env,
+  options: FooterOptions = {},
 ): EmailBodyContent {
-  const links = buildFooterLinks(branding, env);
+  const optionsInThirdPlace = isFooterOptions(envOrOptions);
+  const env: EnvSource = optionsInThirdPlace ? process.env : envOrOptions;
+  const language =
+    (optionsInThirdPlace ? envOrOptions : options).language ?? "en";
+  const m = signerMessages("emails", language);
+  const links = buildFooterLinks(branding, env, language);
   const logoHeader = buildLogoHeader(branding, env);
   const textLines: string[] = [];
   const htmlLines: string[] = [];
@@ -87,15 +113,17 @@ export function withUserEmailLegalFooter(
 
   if (!branding.hosted) {
     if (branding.supportAddress) {
-      textLines.push("", `Questions? Contact ${branding.supportAddress}.`);
+      textLines.push("", m.footerQuestions(branding.supportAddress));
       htmlLines.push(
-        `Questions? Contact <a href="mailto:${escapeHtml(branding.supportAddress)}">${escapeHtml(branding.supportAddress)}</a>.`,
+        m.footerQuestions(
+          `<a href="mailto:${escapeHtml(branding.supportAddress)}">${escapeHtml(branding.supportAddress)}</a>`,
+        ),
       );
     }
 
     const sentBy = branding.organizationName
-      ? `Sent by ${branding.organizationName} using ${SIGNUDOC_NAME}.`
-      : `Sent using ${SIGNUDOC_NAME}.`;
+      ? m.footerSentByOrganization(branding.organizationName, SIGNUDOC_NAME)
+      : m.footerSentBy(SIGNUDOC_NAME);
 
     textLines.push("", sentBy);
     htmlLines.push(escapeHtml(sentBy));

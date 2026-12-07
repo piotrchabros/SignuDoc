@@ -19,7 +19,7 @@ export type VerifyResult =
   | { match: false }
   | {
       envelopeId: string;
-      fileKind: "signed-document" | "certificate";
+      fileKind: "signed-document" | "certificate" | "signature-card";
       finishedAt: number | null;
       match: true;
       /** People who approved or rejected instead of signing. */
@@ -36,6 +36,7 @@ type VerifyRow = {
   envelopeId: string;
   evidenceSha256: string | null;
   recipientEvidenceSha256: string | null;
+  signatureCardSha256: string | null;
   signedPdfSha256: string | null;
   signerCount: number;
   status: "completed" | "declined" | "voided";
@@ -60,12 +61,14 @@ export async function verifyDocumentHash(
         e.signed_pdf_sha256 AS "signedPdfSha256",
         e.evidence_sha256 AS "evidenceSha256",
         e.recipient_evidence_sha256 AS "recipientEvidenceSha256",
+        e.signature_card_sha256 AS "signatureCardSha256",
         (SELECT count(*)::int FROM signers s WHERE s.envelope_id = e.id AND s.role = 'signer') AS "signerCount",
         (SELECT count(*)::int FROM signers s WHERE s.envelope_id = e.id AND s.role = 'approver') AS "approverCount"
       FROM envelopes e
       WHERE e.signed_pdf_sha256 = $1
          OR e.evidence_sha256 = $1
          OR e.recipient_evidence_sha256 = $1
+         OR e.signature_card_sha256 = $1
       LIMIT 1
     `,
     [sha256],
@@ -79,7 +82,11 @@ export async function verifyDocumentHash(
     approverCount: row.approverCount,
     envelopeId: row.envelopeId,
     fileKind:
-      row.signedPdfSha256 === sha256 ? "signed-document" : "certificate",
+      row.signedPdfSha256 === sha256
+        ? "signed-document"
+        : row.signatureCardSha256 === sha256
+          ? "signature-card"
+          : "certificate",
     finishedAt: row.completedAt ?? row.declinedAt ?? row.voidedAt,
     match: true,
     signerCount: row.signerCount,

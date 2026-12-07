@@ -37,6 +37,13 @@ import {
 } from "@/lib/pdf-thumbnail";
 import { describePdfPreviewFailure } from "@/lib/pdf-preview-error";
 import { assertPdfPreviewRenderable } from "@/lib/pdfjs-client";
+import {
+  DEFAULT_SIGNER_LANGUAGE,
+  parseSignerLanguage,
+  SIGNER_LANGUAGE_LABELS,
+  SIGNER_LANGUAGES,
+  type SignerLanguage,
+} from "@/lib/i18n/languages";
 import { type CreateEnvelopeResponse } from "@/lib/schemas/envelope";
 import type { StagedSourceFile } from "@/lib/schemas/upload";
 import type { SourceDocumentFormat } from "@/lib/types/domain";
@@ -434,6 +441,10 @@ export function UploadShell({ capabilities }: UploadShellProps) {
   const [isCreatingDraft, setIsCreatingDraft] = useState(false);
   const [isPickingFromDrive, setIsPickingFromDrive] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
+  const [signerLanguage, setSignerLanguage] = useState<SignerLanguage>(
+    DEFAULT_SIGNER_LANGUAGE,
+  );
+  const [signatureCard, setSignatureCard] = useState(true);
   const [preview, setPreview] = useState<{
     itemId: string;
     url: string;
@@ -832,6 +843,8 @@ export function UploadShell({ capabilities }: UploadShellProps) {
             origin: item.origin,
             uploadKey: item.uploadKey,
           })),
+          signatureCard,
+          signerLanguage,
           title: trimmedTitle,
         }),
         headers: { "content-type": "application/json" },
@@ -977,6 +990,46 @@ export function UploadShell({ capabilities }: UploadShellProps) {
             </Button>
           </div>
         ) : null}
+
+        <div className="well space-y-4 p-4">
+          <label className="grid gap-1.5">
+            <span className="text-[0.8125rem] font-semibold text-(--secondary)">
+              Signers&apos; language
+            </span>
+            <select
+              className="field-input"
+              disabled={isCreatingDraft}
+              onChange={(event) =>
+                setSignerLanguage(parseSignerLanguage(event.target.value))
+              }
+              value={signerLanguage}
+            >
+              {SIGNER_LANGUAGES.map((language) => (
+                <option key={language} value={language}>
+                  {SIGNER_LANGUAGE_LABELS[language].native}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-2 text-[0.8125rem] font-semibold text-(--secondary)">
+              <input
+                checked={signatureCard}
+                className="size-4 shrink-0 cursor-pointer accent-(--accent)"
+                disabled={isCreatingDraft}
+                onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                  setSignatureCard(event.target.checked)
+                }
+                type="checkbox"
+              />
+              Add signature card
+            </label>
+            <p className="text-sm leading-6 text-(--secondary)">
+              A page listing who signed, when and how is added at the end of the
+              signed PDF.
+            </p>
+          </div>
+        </div>
       </UploadShellLayout>
     </div>
   );

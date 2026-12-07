@@ -75,7 +75,12 @@ import {
   signatureMeaningLabel,
 } from "./part11.ts";
 import { getBranding, readStoredSettings } from "./settings.ts";
-import { type RecipientRole, type SignatureMeaning } from "./types/domain.ts";
+import { type SignerLanguage } from "./i18n/languages.ts";
+import {
+  type RecipientRole,
+  type SignatureMeaning,
+  type SignerKind,
+} from "./types/domain.ts";
 import { importPdfDocument } from "./services/document-import.ts";
 import {
   describeSignerCorrectedEvent,
@@ -91,7 +96,7 @@ import {
   resolveEmailAddresses,
   type EmailService,
 } from "./services/email.ts";
-import { withUserEmailLegalFooter } from "./services/email-legal-footer.ts";
+import { buildVoidNotificationEmail } from "./services/signer-emails.ts";
 import { buildSigningInvitationEmail } from "./services/signing-invitation-email.ts";
 import {
   findTypedValueTooLongForField,
@@ -145,7 +150,6 @@ import {
   signingStepOf,
   SigningStepError,
 } from "./signing-steps.ts";
-import { escapeHtml } from "./utils/html.ts";
 import { hasEmbedOrigins, isEmbeddedEnvelope } from "./embedding.ts";
 import { releaseSentWebhook } from "./webhooks/outbox.ts";
 
@@ -162,6 +166,10 @@ type CreateDraftEnvelopeOptions = {
 };
 
 type CreateDraftEnvelopeInput = {
+  /** Whether a signature card is added to the signed PDF. On by default. */
+  signatureCard?: boolean;
+  /** The language of what signers see and receive. English by default. */
+  signerLanguage?: SignerLanguage;
   sourcePdf: {
     body: Uint8Array;
     contentType?: string | null;
@@ -249,9 +257,13 @@ type EnvelopeRow = {
   pageCount: number;
   part11: boolean;
   sentAt: number | null;
+  signatureCard: boolean;
+  signatureCardKey: string | null;
+  signatureCardSha256: string | null;
   signatureLevel: "advanced" | "qualified" | "simple";
   signatureProvider: string | null;
   signedPdfKey: string | null;
+  signerLanguage: SignerLanguage;
   sourcePdfFilename: string;
   sourcePdfHash: string;
   sourcePdfKey: string;
@@ -271,9 +283,12 @@ type SignerRow = {
   email: string;
   envelopeId: string;
   id: string;
+  kind: SignerKind;
   lastNotifiedAt: number | null;
   lastNudgedAt: number | null;
   name: string;
+  organizationName: string | null;
+  organizationRole: string | null;
   role: RecipientRole;
   signatureMeaning: SignatureMeaning | null;
   signedAt: number | null;
@@ -403,6 +418,10 @@ export type ReviewEnvelopeData = {
   isEmpty: boolean;
   pageCount: number;
   signers: readonly ReviewSignerSummary[];
+  /** Whether a signature card is added to the signed PDF. */
+  signatureCard: boolean;
+  /** The language signers see the signing page and emails in. */
+  signerLanguage: SignerLanguage;
   sizeLabel: string;
   status: EnvelopeRecord["status"];
   title: string;
@@ -415,8 +434,14 @@ export type DraftSignerStepSigner = {
   /** Set on the signers step only. */
   hasAccessCode?: boolean;
   id: string;
+  /** A private person, or someone who signs for an organization. */
+  kind?: SignerKind;
   name: string;
   order: number;
+  /** The organization a representative signs for. */
+  organizationName?: string | null;
+  /** Their role or position there, if given. */
+  organizationRole?: string | null;
   requireEmailCode?: boolean;
   /** A signer, or an approver who has no fields. */
   role: RecipientRole;
@@ -433,8 +458,18 @@ export type DraftSignerStepData = {
   envelopeId: string;
   /** The most signers this install allows on one envelope. */
   maxSigners: number;
+  /**
+   * The organization name from settings, which company signers sign for.
+   * Null when none is set: company signers then sign as people.
+   */
+  organizationName: string | null;
   /** Part 11 mode is on, so each signer needs a meaning and an account. */
   part11Mode?: boolean;
+  /**
+   * The install's signing provider, whose signatures need each signer in
+   * their own step. Null without one.
+   */
+  signingProviderName: string | null;
   signers: readonly DraftSignerStepSigner[];
   status: EnvelopeRecord["status"];
 };
@@ -455,8 +490,14 @@ export type PrepareEnvelopeData = {
 export type EnvelopeDetailSignerView = {
   email: string;
   id: string;
+  /** A private person, or someone who signs for an organization. */
+  kind?: SignerKind;
   metaLabel: string;
   name: string;
+  /** The organization a representative signs for. */
+  organizationName?: string | null;
+  /** Their role or position there, if given. */
+  organizationRole?: string | null;
   order: number;
   /** An approver's "signed" is an approval and "declined" a rejection. */
   role: RecipientRole;
@@ -497,11 +538,17 @@ export type EnvelopeDetailData = {
   manualReminder: EnvelopeDetailManualReminderState | null;
   /** Sent in Part 11 mode: a void needs a reason. */
   part11: boolean;
+  /** A signature card is, or will be, added to the signed document. */
+  signatureCard: boolean;
   /**
    * How signers sign, when not with SignuDoc's own simple signature: for
    * example "Qualified electronic signatures through eID Easy".
    */
   signatureTypeLabel: string | null;
+  /** The card was stored as its own file, for provider signatures. */
+  hasSignatureCardFile: boolean;
+  /** The language of what signers see and receive. */
+  signerLanguage: SignerLanguage;
   signers: readonly EnvelopeDetailSignerView[];
   status: EnvelopeRecord["status"];
   timeline: readonly EnvelopeDetailTimelineItem[];
@@ -668,6 +715,11 @@ export async function createDraftEnvelope(
     userId,
   });
 
+  // Read before the transaction, so it needs no second connection.
+  const organizationName = addDefaultCompanySigner
+    ? await readSettingsOrganizationName()
+    : null;
+
   await storageService.putObject({
     body: input.sourcePdf.body,
     contentType: "application/pdf",
@@ -683,7 +735,9 @@ export async function createDraftEnvelope(
       id: envelopeId,
       pageCount: importedPdf.pageCount,
       sentAt: null,
+      signatureCard: input.signatureCard ?? true,
       signedPdfKey: null,
+      signerLanguage: input.signerLanguage ?? "en",
       sourcePdfFilename: importedPdf.filename,
       sourcePdfHash: importedPdf.sourceHash,
       sourcePdfKey,
@@ -724,9 +778,11 @@ export async function createDraftEnvelope(
             declined_at,
             voided_at,
             created_at,
-            updated_at
+            updated_at,
+            signer_language,
+            signature_card
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
           )
         `,
         [
@@ -747,6 +803,8 @@ export async function createDraftEnvelope(
           envelope.voidedAt,
           envelope.createdAt,
           envelope.updatedAt,
+          envelope.signerLanguage,
+          envelope.signatureCard,
         ],
       );
 
@@ -777,11 +835,12 @@ export async function createDraftEnvelope(
         const companySigner = await queryOne<{
           email: string;
           id: string;
+          jobTitle: string | null;
           name: string;
         }>(
           tx,
           `
-            SELECT id, name, email
+            SELECT id, name, email, job_title AS "jobTitle"
             FROM company_signers
             WHERE is_default
             FOR KEY SHARE
@@ -789,6 +848,13 @@ export async function createDraftEnvelope(
         );
 
         if (companySigner) {
+          const signerKind = companySignerKind(
+            companySigner.jobTitle,
+            organizationName,
+          );
+
+          // Step 1: everyone signs at the same time until the sender sets
+          // a signing order.
           await tx.query(
             `
               INSERT INTO signers (
@@ -802,8 +868,11 @@ export async function createDraftEnvelope(
                 role,
                 company_signer_id,
                 created_at,
-                updated_at
-              ) VALUES ($1, $2, $3, $4, 1, 'pending', 1, 'signer', $5, $6, $6)
+                updated_at,
+                kind,
+                organization_name,
+                organization_role
+              ) VALUES ($1, $2, $3, $4, 1, 'pending', 1, 'signer', $5, $6, $6, $7, $8, $9)
             `,
             [
               randomUUID(),
@@ -812,6 +881,9 @@ export async function createDraftEnvelope(
               companySigner.email,
               companySigner.id,
               now,
+              signerKind.kind,
+              signerKind.organizationName,
+              signerKind.organizationRole,
             ],
           );
         }
@@ -838,6 +910,33 @@ export async function createDraftEnvelope(
     await storageService.deleteObject(sourcePdfKey).catch(() => undefined);
     throw error;
   }
+}
+
+/** The organization name from settings, or null when none is set. */
+async function readSettingsOrganizationName(): Promise<string | null> {
+  return (await getBranding().catch(() => null))?.organizationName ?? null;
+}
+
+/**
+ * What a signer added from a company signer signs as: a representative of
+ * the organization named in settings, with their job title as the role, or
+ * a person when no organization name is set.
+ */
+function companySignerKind(
+  jobTitle: string | null,
+  organizationName: string | null,
+): {
+  kind: SignerKind;
+  organizationName: string | null;
+  organizationRole: string | null;
+} {
+  return organizationName
+    ? {
+        kind: "representative",
+        organizationName,
+        organizationRole: jobTitle?.trim() || null,
+      }
+    : { kind: "person", organizationName: null, organizationRole: null };
 }
 
 type CopyEnvelopeToDraftOptions = {
@@ -989,7 +1088,9 @@ export async function copyEnvelopeToDraft(
         id: newEnvelopeId,
         pageCount: source.pageCount,
         sentAt: null,
+        signatureCard: source.signatureCard ?? false,
         signedPdfKey: null,
+        signerLanguage: source.signerLanguage ?? "en",
         sourcePdfFilename: source.sourcePdfFilename,
         sourcePdfHash: source.sourcePdfHash,
         sourcePdfKey,
@@ -1020,9 +1121,11 @@ export async function copyEnvelopeToDraft(
             declined_at,
             voided_at,
             created_at,
-            updated_at
+            updated_at,
+            signer_language,
+            signature_card
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
           )
         `,
         [
@@ -1043,6 +1146,8 @@ export async function copyEnvelopeToDraft(
           copied.voidedAt,
           copied.createdAt,
           copied.updatedAt,
+          copied.signerLanguage,
+          copied.signatureCard,
         ],
       );
 
@@ -1092,9 +1197,12 @@ export async function copyEnvelopeToDraft(
               signature_meaning,
               signing_step,
               role,
-              company_signer_id
+              company_signer_id,
+              kind,
+              organization_name,
+              organization_role
             ) VALUES (
-              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12, $13
+              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
             )
           `,
           [
@@ -1114,6 +1222,13 @@ export async function copyEnvelopeToDraft(
             signer.companySignerId &&
             existingCompanySignerIds.has(signer.companySignerId)
               ? signer.companySignerId
+              : null,
+            signer.kind ?? "person",
+            signer.kind === "representative"
+              ? (signer.organizationName ?? null)
+              : null,
+            signer.kind === "representative"
+              ? (signer.organizationRole ?? null)
               : null,
           ],
         );
@@ -1326,6 +1441,10 @@ async function getEnvelopeByIdForUser(
         part11,
         signature_level AS "signatureLevel",
         signature_provider AS "signatureProvider",
+        signer_language AS "signerLanguage",
+        signature_card AS "signatureCard",
+        signature_card_key AS "signatureCardKey",
+        signature_card_sha256 AS "signatureCardSha256",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
       FROM envelopes
@@ -1369,6 +1488,9 @@ async function listSignersForEnvelopeIds(
         decline_reason AS "declineReason",
         signature_meaning AS "signatureMeaning",
         company_signer_id AS "companySignerId",
+        kind,
+        organization_name AS "organizationName",
+        organization_role AS "organizationRole",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
       FROM signers
@@ -1802,48 +1924,6 @@ function describeSigningOrderProblem(
     : null;
 }
 
-function buildVoidNotificationEmail(input: {
-  branding: Branding;
-  envelopeId: string;
-  envelopeTitle: string;
-  senderName: string;
-  signerEmail: string;
-  signerName: string;
-  /** The signer had already signed, so the document they signed won't be completed. */
-  signerSigned?: boolean;
-}) {
-  const subject = `"${input.envelopeTitle}" was voided by ${input.senderName}`;
-  const outcome = input.signerSigned
-    ? "The signing process has been canceled, so the document you signed will not be completed. No further action is needed."
-    : "The signing process has been canceled. No further action is needed.";
-  const textBody = [
-    `Hi ${input.signerName},`,
-    "",
-    `${input.senderName} voided "${input.envelopeTitle}" in ${input.branding.productName}.`,
-    outcome,
-  ].join("\n");
-  const htmlBody = [
-    `<p>Hi ${escapeHtml(input.signerName)},</p>`,
-    `<p>${escapeHtml(input.senderName)} voided &ldquo;${escapeHtml(input.envelopeTitle)}&rdquo; in ${escapeHtml(input.branding.productName)}.</p>`,
-    `<p>${escapeHtml(outcome)}</p>`,
-  ].join("");
-  const legalFooter = withUserEmailLegalFooter(
-    {
-      htmlBody,
-      textBody,
-    },
-    input.branding,
-  );
-
-  return {
-    htmlBody: legalFooter.htmlBody,
-    subject,
-    template: "void_notification" as const,
-    textBody: legalFooter.textBody,
-    to: input.signerEmail,
-  };
-}
-
 const SIGNATURE_LEVEL_NAMES = {
   advanced: "advanced electronic signature",
   qualified: "qualified electronic signature",
@@ -1900,6 +1980,34 @@ function describeProviderSignature(metadata: unknown): string | null {
   }`;
 }
 
+/**
+ * "Role, Organization" or "Organization" for a signer who signed for an
+ * organization, from the audit event's metadata; otherwise null.
+ */
+function describeRepresenting(metadata: unknown): string | null {
+  if (typeof metadata !== "object" || metadata === null) {
+    return null;
+  }
+
+  const { organizationName, organizationRole, signerKind } = metadata as {
+    organizationName?: unknown;
+    organizationRole?: unknown;
+    signerKind?: unknown;
+  };
+
+  if (
+    signerKind !== "representative" ||
+    typeof organizationName !== "string" ||
+    !organizationName.trim()
+  ) {
+    return null;
+  }
+
+  return typeof organizationRole === "string" && organizationRole.trim()
+    ? `${organizationRole.trim()}, ${organizationName.trim()}`
+    : organizationName.trim();
+}
+
 function buildTimelineDescription(event: AuditEventRecord): string {
   const signerName =
     typeof event.metadata?.signerName === "string"
@@ -1914,7 +2022,10 @@ function buildTimelineDescription(event: AuditEventRecord): string {
     event.metadata.reason.trim().length > 0
       ? event.metadata.reason.trim()
       : null;
-  const targetLabel = signerName ?? event.actorEmail ?? signerEmail ?? "signer";
+  const representing = describeRepresenting(event.metadata);
+  const targetLabel = `${signerName ?? event.actorEmail ?? signerEmail ?? "signer"}${
+    representing ? ` (${representing})` : ""
+  }`;
 
   switch (event.event) {
     case "copied":
@@ -2222,6 +2333,10 @@ async function listEnvelopes(
         part11,
         signature_level AS "signatureLevel",
         signature_provider AS "signatureProvider",
+        signer_language AS "signerLanguage",
+        signature_card AS "signatureCard",
+        signature_card_key AS "signatureCardKey",
+        signature_card_sha256 AS "signatureCardSha256",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
       FROM envelopes
@@ -2372,6 +2487,9 @@ export async function getEnvelopeDetailDataForUser(
       ),
       name: signer.name,
       order: signer.signOrder,
+      kind: signer.kind ?? "person",
+      organizationName: signer.organizationName ?? null,
+      organizationRole: signer.organizationRole ?? null,
       role: signer.role ?? "signer",
       status: signerStatus,
       statusDateLabel: buildDetailSignerStatusLabel(
@@ -2441,7 +2559,10 @@ export async function getEnvelopeDetailDataForUser(
         : null,
     manualReminder,
     part11: Boolean(envelope.part11),
+    signatureCard: envelope.signatureCard ?? false,
     signatureTypeLabel: describeSignatureType(envelope),
+    hasSignatureCardFile: Boolean(envelope.signatureCardKey),
+    signerLanguage: envelope.signerLanguage ?? "en",
     signers: signerViews,
     status: envelope.status,
     timeline,
@@ -2469,15 +2590,20 @@ export async function getDraftSignerStepDataForUser(
     copyRecipients: await listCopyRecipientsForEnvelopeId(envelopeId, database),
     envelopeId,
     maxSigners: getMaxSignersPerEnvelope(),
+    organizationName: await readSettingsOrganizationName(),
     part11Mode: (await readStoredSettings(database))?.part11Mode ?? false,
+    signingProviderName: configuredSigningProvider()?.name ?? null,
     signers: (await listSignersForEnvelopeId(envelopeId, database)).map(
       (signer) => ({
         companySignerId: signer.companySignerId ?? null,
         email: signer.email,
         hasAccessCode: checks.get(signer.id)?.hasAccessCode ?? false,
         id: signer.id,
+        kind: signer.kind ?? "person",
         name: signer.name,
         order: signer.signOrder,
+        organizationName: signer.organizationName ?? null,
+        organizationRole: signer.organizationRole ?? null,
         requireEmailCode: checks.get(signer.id)?.requireEmailCode ?? false,
         role: signer.role ?? "signer",
         signatureMeaning: checks.get(signer.id)?.signatureMeaning ?? null,
@@ -2755,6 +2881,8 @@ export async function getReviewEnvelopeDataForUser(
       role: signer.role ?? "signer",
       step: signingStepOf(signer),
     })),
+    signatureCard: envelope.signatureCard ?? false,
+    signerLanguage: envelope.signerLanguage ?? "en",
     sizeLabel: formatFileSize(envelope.sourcePdfSizeBytes),
     status: envelope.status,
     title: envelope.title,
@@ -3379,6 +3507,7 @@ export async function sendDraftEnvelope(
             branding,
             envelopeTitle: envelope.title,
             expiresAt,
+            language: envelope.signerLanguage,
             role: firstSigner.role,
             senderName: input.senderName,
             signerEmail: firstSigner.email,
@@ -3484,6 +3613,7 @@ export async function sendDraftEnvelope(
               branding,
               envelopeTitle: envelope.title,
               expiresAt,
+              language: envelope.signerLanguage,
               role: signer.role,
               senderName: input.senderName,
               signerEmail: signer.email,
@@ -3700,6 +3830,7 @@ export async function correctSentEnvelopeSigner(
       delivery: string;
       expiresAt: number | null;
       part11: boolean;
+      signerLanguage: SignerLanguage;
       status: EnvelopeRecord["status"];
       title: string;
       updatedAt: number;
@@ -3711,6 +3842,7 @@ export async function correctSentEnvelopeSigner(
           delivery,
           expires_at AS "expiresAt",
           part11,
+          signer_language AS "signerLanguage",
           status,
           title,
           updated_at AS "updatedAt",
@@ -3929,6 +4061,7 @@ export async function correctSentEnvelopeSigner(
             branding,
             envelopeTitle: envelope.title,
             expiresAt: envelope.expiresAt,
+            language: envelope.signerLanguage,
             role: signer.role === "approver" ? "approver" : "signer",
             senderName: context.senderName,
             signerEmail: nextEmail,
@@ -4373,6 +4506,7 @@ async function voidSentEnvelopeOnce(
             branding,
             envelopeId,
             envelopeTitle: envelope.title,
+            language: envelope.signerLanguage,
             senderName: input.senderName,
             signerEmail: signer.email,
             signerName: signer.name,
@@ -4584,11 +4718,21 @@ export async function replaceDraftEnvelopeFields(
 /**
  * Gives each signer added from a company signer the company signer's saved
  * name and email, whatever was sent, holding those rows until the
- * transaction ends so a deletion waits for it.
+ * transaction ends so a deletion waits for it. With an organization name in
+ * settings, they sign as its representative, with their job title as the
+ * role; without one, as a person.
  */
 async function applyCompanySigners(
-  signers: { companySignerId: string | null; email: string; name: string }[],
+  signers: {
+    companySignerId: string | null;
+    email: string;
+    kind: SignerKind;
+    name: string;
+    organizationName: string | null;
+    organizationRole: string | null;
+  }[],
   copyRecipients: readonly { email: string }[],
+  organizationName: string | null,
   tx: DbExecutor,
 ) {
   const ids = [
@@ -4603,10 +4747,15 @@ async function applyCompanySigners(
     return;
   }
 
-  const rows = await queryMany<{ email: string; id: string; name: string }>(
+  const rows = await queryMany<{
+    email: string;
+    id: string;
+    jobTitle: string | null;
+    name: string;
+  }>(
     tx,
     `
-      SELECT id, name, email
+      SELECT id, name, email, job_title AS "jobTitle"
       FROM company_signers
       WHERE id = ANY($1::text[])
       FOR KEY SHARE
@@ -4631,6 +4780,10 @@ async function applyCompanySigners(
 
     signer.name = companySigner.name;
     signer.email = companySigner.email;
+    Object.assign(
+      signer,
+      companySignerKind(companySigner.jobTitle, organizationName),
+    );
   }
 
   // The saved addresses can clash where the ones sent did not.
@@ -4760,6 +4913,9 @@ export async function replaceDraftEnvelopeSigners(
 
     usedSignerIds.add(persistedSignerId);
 
+    // A person's organization fields are cleared.
+    const representative = signer.kind === "representative";
+
     return {
       // undefined keeps the saved hash; null clears it.
       accessCodeHash:
@@ -4771,7 +4927,14 @@ export async function replaceDraftEnvelopeSigners(
       companySignerId: signer.companySignerId ?? null,
       email: signer.email,
       id: persistedSignerId,
+      kind: (representative ? "representative" : "person") as SignerKind,
       name: signer.name,
+      organizationName: representative
+        ? (signer.organizationName ?? null)
+        : null,
+      organizationRole: representative
+        ? (signer.organizationRole ?? null)
+        : null,
       requireEmailCode: signer.requireEmailCode,
       role: signer.role ?? "signer",
       signatureMeaning: signer.signatureMeaning,
@@ -4780,9 +4943,18 @@ export async function replaceDraftEnvelopeSigners(
     };
   });
 
+  const organizationName = nextSigners.some((signer) => signer.companySignerId)
+    ? await readSettingsOrganizationName()
+    : null;
+
   await withTransaction(async (tx) => {
     await lockDraftEnvelope(userId, envelopeId, tx);
-    await applyCompanySigners(nextSigners, nextCopyRecipients, tx);
+    await applyCompanySigners(
+      nextSigners,
+      nextCopyRecipients,
+      organizationName,
+      tx,
+    );
 
     // Copy recipients hold nothing but a name and an address while the
     // envelope is a draft, so they are simply written again below.
@@ -4820,7 +4992,10 @@ export async function replaceDraftEnvelopeSigners(
               signature_meaning = CASE WHEN $10::boolean THEN $11 ELSE signature_meaning END,
               signing_step = $12,
               role = $13,
-              company_signer_id = $14
+              company_signer_id = $14,
+              kind = $15,
+              organization_name = $16,
+              organization_role = $17
             WHERE id = $5 AND envelope_id = $6
           `,
           [
@@ -4838,6 +5013,9 @@ export async function replaceDraftEnvelopeSigners(
             signer.signingStep,
             signer.role,
             signer.companySignerId,
+            signer.kind,
+            signer.organizationName,
+            signer.organizationRole,
           ],
         );
 
@@ -4873,9 +5051,12 @@ export async function replaceDraftEnvelopeSigners(
               signature_meaning,
               signing_step,
               role,
-              company_signer_id
+              company_signer_id,
+              kind,
+              organization_name,
+              organization_role
             ) VALUES (
-              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12, $13
+              $1, $2, $3, $4, $5, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
             )
           `,
           [
@@ -4892,6 +5073,9 @@ export async function replaceDraftEnvelopeSigners(
             signer.signingStep,
             signer.role,
             signer.companySignerId,
+            signer.kind,
+            signer.organizationName,
+            signer.organizationRole,
           ],
         );
       }
@@ -4951,7 +5135,10 @@ export async function replaceDraftEnvelopeSigners(
         email: signer.email,
         hasAccessCode: checks.get(signer.id)?.hasAccessCode ?? false,
         id: signer.id,
+        kind: signer.kind ?? "person",
         name: signer.name,
+        organizationName: signer.organizationName ?? null,
+        organizationRole: signer.organizationRole ?? null,
         requireEmailCode: checks.get(signer.id)?.requireEmailCode ?? false,
         role: signer.role ?? "signer",
         signatureMeaning: checks.get(signer.id)?.signatureMeaning ?? null,
@@ -4961,6 +5148,46 @@ export async function replaceDraftEnvelopeSigners(
     ),
     updatedAt,
   }) as ReplaceDraftSignersResult;
+}
+
+/**
+ * Gives each signer of a draft their own step, in list order. Signatures
+ * through a signing provider need that, so the review page offers it.
+ */
+export async function makeDraftSigningOrderSequential(
+  userId: string,
+  envelopeId: string,
+  database: DbPool = getDb(),
+): Promise<void> {
+  const envelope = await getEnvelopeByIdForUser(userId, envelopeId, database);
+
+  if (!envelope) {
+    throw new EnvelopeMutationError("Envelope not found.", 404);
+  }
+
+  const updatedAt = Math.floor(Date.now() / 1000);
+
+  await withTransaction(async (tx) => {
+    await lockDraftEnvelope(userId, envelopeId, tx);
+    await tx.query(
+      `
+        UPDATE signers
+        SET signing_step = sign_order, updated_at = $1
+        WHERE envelope_id = $2
+          AND role IN ('signer', 'approver')
+          AND signing_step IS DISTINCT FROM sign_order
+      `,
+      [updatedAt, envelopeId],
+    );
+    await tx.query(
+      `
+        UPDATE envelopes
+        SET updated_at = $1
+        WHERE id = $2 AND user_id = $3
+      `,
+      [updatedAt, envelopeId, userId],
+    );
+  }, database);
 }
 
 export async function deleteDraftEnvelope(

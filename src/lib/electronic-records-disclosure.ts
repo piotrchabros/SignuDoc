@@ -11,6 +11,8 @@
 import { createHash } from "node:crypto";
 
 import { tidyDisclosureText } from "./consent-disclosure-notice.ts";
+import type { SignerLanguage } from "./i18n/languages.ts";
+import { signerMessages } from "./i18n/signer-messages/index.ts";
 
 export const ELECTRONIC_RECORDS_DISCLOSURE_VERSION = "2026-11-13";
 
@@ -28,9 +30,12 @@ export type DisclosureParty = {
 /** A section with no heading is shown as a plain paragraph. */
 export type DisclosureSection = { heading: string; text: string };
 
-function contactFor(party: DisclosureParty): string {
+function contactFor(party: DisclosureParty, lang: SignerLanguage): string {
   return party.contactAddress
-    ? `${party.senderName} at ${party.contactAddress}`
+    ? signerMessages("disclosure", lang).contact(
+        party.senderName,
+        party.contactAddress,
+      )
     : party.senderName;
 }
 
@@ -38,35 +43,24 @@ function contactFor(party: DisclosureParty): string {
 function standardSections(
   sender: string,
   contact: string,
+  lang: SignerLanguage,
 ): DisclosureSection[] {
+  const m = signerMessages("disclosure", lang);
+
   return [
-    {
-      heading: "Using electronic records and signatures",
-      text: `${sender} asks you to receive this document and sign it electronically instead of on paper. If you agree, your electronic signature has the same effect as a handwritten one, and the documents you receive this way count as delivered to you in writing.`,
-    },
-    {
-      heading: "You can choose paper instead",
-      text: `You do not have to agree. To sign on paper instead, or to ask for a paper copy of any document after signing, contact ${contact}. A paper copy is free unless ${sender} tells you otherwise before you ask.`,
-    },
-    {
-      heading: "Withdrawing your agreement",
-      text: `You can withdraw this agreement at any time before you sign by declining or by telling ${contact}. Withdrawing does not undo a signature you already gave.`,
-    },
-    {
-      heading: "What you need",
-      text: "A current web browser and a device that can open and save PDF files. You will receive the signed document by email, so keep your email address up to date with the sender. Download and keep the signed copy: it is your record.",
-    },
-    {
-      heading: "This agreement covers",
-      text: "This document and the notices about it that are sent to you through this site.",
-    },
+    { heading: m.useHeading, text: m.useText(sender) },
+    { heading: m.paperHeading, text: m.paperText(sender, contact) },
+    { heading: m.withdrawHeading, text: m.withdrawText(contact) },
+    { heading: m.needHeading, text: m.needText },
+    { heading: m.coversHeading, text: m.coversText },
   ];
 }
 
 export function buildElectronicRecordsDisclosure(
   party: DisclosureParty,
+  lang: SignerLanguage = "en",
 ): DisclosureSection[] {
-  return standardSections(party.senderName, contactFor(party));
+  return standardSections(party.senderName, contactFor(party, lang), lang);
 }
 
 /**
@@ -75,13 +69,16 @@ export function buildElectronicRecordsDisclosure(
  * what the Organization form offers as a starting point to change.
  */
 export function standardDisclosureTemplate(): string {
-  return standardSections("{sender}", "{contact}")
+  return standardSections("{sender}", "{contact}", "en")
     .map((section) => `${HEADING_MARK}${section.heading}\n${section.text}`)
     .join("\n\n");
 }
 
-export const CONSENT_STATEMENT =
-  "I have read the disclosure above, I can open and save PDF files on this device, and I agree to use electronic records and signatures for this document.";
+export const CONSENT_STATEMENT = consentStatement("en");
+
+export function consentStatement(lang: SignerLanguage = "en"): string {
+  return signerMessages("disclosure", lang).consentStatement;
+}
 
 /**
  * A custom disclosure as it is stored: line endings made the same and the
@@ -156,14 +153,15 @@ export function validateCustomDisclosure(
 export function buildDisclosureSections(
   party: DisclosureParty,
   customText: string | null | undefined,
+  lang: SignerLanguage = "en",
 ): DisclosureSection[] {
   const normalized = normalizeCustomDisclosure(customText);
 
   if (normalized === null) {
-    return buildElectronicRecordsDisclosure(party);
+    return buildElectronicRecordsDisclosure(party, lang);
   }
 
-  const contact = contactFor(party);
+  const contact = contactFor(party, lang);
   const sections: DisclosureSection[] = [];
 
   for (const paragraph of splitParagraphs(normalized)) {
@@ -177,7 +175,8 @@ export function buildDisclosureSections(
     }
 
     sections.push({
-      heading: body.length > 0 ? fillPlaceholders(heading ?? "", party) : "",
+      heading:
+        body.length > 0 ? fillPlaceholders(heading ?? "", party, contact) : "",
       text: fillPlaceholders(text, party, contact),
     });
   }
@@ -188,7 +187,7 @@ export function buildDisclosureSections(
 function fillPlaceholders(
   text: string,
   party: DisclosureParty,
-  contact: string = contactFor(party),
+  contact: string,
 ): string {
   // Callbacks, so a "$" in a name or address is copied as it is rather
   // than read as a replacement pattern.
@@ -234,11 +233,14 @@ export function toStoredCustomDisclosure(
  */
 export function getDisclosureVersion(
   customText: string | null | undefined,
+  lang: SignerLanguage = "en",
 ): string {
   const normalized = normalizeCustomDisclosure(customText);
 
   if (normalized === null) {
-    return ELECTRONIC_RECORDS_DISCLOSURE_VERSION;
+    return lang === "en"
+      ? ELECTRONIC_RECORDS_DISCLOSURE_VERSION
+      : `${ELECTRONIC_RECORDS_DISCLOSURE_VERSION}-${lang}`;
   }
 
   const fingerprint = createHash("sha256")

@@ -76,3 +76,28 @@ test("a draft takes between one and the most files allowed", () => {
     false,
   );
 });
+
+test("a draft can name the signer language and the signature card", () => {
+  const parsed = createEnvelopeFromFilesSchema.parse({
+    files: [file],
+    signatureCard: false,
+    signerLanguage: "pl",
+    title: "Lease",
+  });
+
+  assert.equal(parsed.signerLanguage, "pl");
+  assert.equal(parsed.signatureCard, false);
+  assert.equal(
+    createEnvelopeFromFilesSchema.safeParse({
+      files: [file],
+      signerLanguage: "de",
+      title: "Lease",
+    }).success,
+    false,
+  );
+  assert.equal(
+    createEnvelopeFromFilesSchema.parse({ files: [file], title: "Lease" })
+      .signerLanguage,
+    undefined,
+  );
+});

@@ -86,3 +86,10 @@ test("a deadline is written out in full, in UTC", () => {
   );
   assert.equal(buildDeadlineLine(null), null);
 });
+
+test("the deadline line is in the signer's language", () => {
+  assert.equal(
+    buildDeadlineLine(1_800_000_000, "pl"),
+    "Ta prośba wygasa: 15 stycznia 2027, 08:00 UTC.",
+  );
+});

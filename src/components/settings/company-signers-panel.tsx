@@ -29,7 +29,14 @@ const emptyDraft: Draft = {
   name: "",
 };
 
-export function CompanySignersPanel() {
+type CompanySignersPanelProps = {
+  /** The organization's name from the settings, which they sign for. */
+  organizationName?: string;
+};
+
+export function CompanySignersPanel({
+  organizationName,
+}: CompanySignersPanelProps) {
   const [signers, setSigners] = useState<CompanySigner[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -178,6 +185,17 @@ export function CompanySignersPanel() {
           The default company signer is added as the last signer on every new
           envelope. Senders can switch to another company signer or remove them.
         </p>
+        <p className="max-w-2xl text-sm leading-6 text-(--secondary)">
+          Company signers sign as representatives of{" "}
+          {organizationName?.trim() ? (
+            <strong className="font-bold text-(--fg)">
+              {organizationName.trim()}
+            </strong>
+          ) : (
+            "your organization"
+          )}
+          .
+        </p>
       </div>
 
       {error ? (
@@ -222,7 +240,7 @@ export function CompanySignersPanel() {
         </label>
         <label className="grid gap-1.5">
           <span className="text-[0.8125rem] font-semibold text-(--secondary)">
-            Job title
+            Role or position
           </span>
           <input
             className="field-input"
@@ -312,7 +330,7 @@ export function CompanySignersPanel() {
                     value={editDraft.email}
                   />
                   <input
-                    aria-label="Job title"
+                    aria-label="Role or position"
                     className="field-input"
                     disabled={pending}
                     maxLength={120}
@@ -322,7 +340,7 @@ export function CompanySignersPanel() {
                         jobTitle: event.target.value,
                       }))
                     }
-                    placeholder="Job title"
+                    placeholder="Role or position"
                     type="text"
                     value={editDraft.jobTitle}
                   />

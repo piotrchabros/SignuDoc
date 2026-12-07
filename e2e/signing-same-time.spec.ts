@@ -85,6 +85,16 @@ test("two signers of one step sign in any order, then the next step is invited",
         .fill(signer.email);
     }
 
+    // Without a signing order everyone is invited at once, and there is
+    // nothing to pair up.
+    const order = page.getByRole("switch", { name: "Set signing order" });
+
+    await expect(order).toHaveAttribute("aria-checked", "false");
+    await expect(
+      page.getByRole("checkbox", { name: "Sign at the same time as Signer 1" }),
+    ).toHaveCount(0);
+    await order.click();
+    await expect(order).toHaveAttribute("aria-checked", "true");
     await page
       .getByRole("checkbox", { name: "Sign at the same time as Signer 1" })
       .check();

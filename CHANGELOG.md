@@ -15,6 +15,16 @@ release says when it does.
 - Import from Google Drive. Set `GOOGLE_CLIENT_ID`, `GOOGLE_API_KEY` and `GOOGLE_APP_ID` to show the button; the app is given only the files picked. See [docs/self-hosting.md](docs/self-hosting.md).
 - Contacts, an address book for each person, with name and email suggestions when adding signers. Teammates see each other's contacts read-only. See [docs/teams.md](docs/teams.md).
 - Company signers. An administrator adds people in Settings who can sign for the company, and can make one the default, who is added as the last signer on each new envelope made in the web app.
+- Signer language. An envelope can be English or Polish: the signing page, emails, the built-in disclosure (version suffix `-pl`) and the signature card follow it. A custom disclosure and Part 11 meanings are not translated. See [docs/signer-language.md](docs/signer-language.md).
+- Signature card. A page at the end of the signed PDF listing each signer, with full IP address and UTC times. For advanced and qualified provider signatures it is a separate sealed PDF (`files/signature-card`, Verify `fileKind` `signature-card`). On for new envelopes, off for earlier ones. See [docs/signature-card.md](docs/signature-card.md).
+- Signer kind. A signer can be a person or an organization representative, with `organizationName` and `organizationRole`. Company signers become representatives of the organization in Settings.
+- API: `signerLanguage`, `signatureCard` and the signer `kind`, `organizationName` and `organizationRole` when creating an envelope.
+
+### Changed
+
+- The web wizard now starts with everyone signing at the same time; the **Set signing order** switch turns on steps (locked on in Part 11 mode). The API default is unchanged. See [docs/signing-order.md](docs/signing-order.md).
+
+This release also adds the migrations `20261207090000_signer_language_signature_card.sql` and `20261207100000_signer_kind.sql`, which add columns to `envelopes` and `signers`; an older version of the app ignores them.
 
 This release changes the database: it adds the tables `staged_uploads`, `address_book_contacts` and `company_signers`, and a column on `signers`. The migrations run on their own, and an older version of the app runs on the migrated database.
 

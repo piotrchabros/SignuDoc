@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 
+import { readBrandLogo } from "./brand-logo.ts";
 import { type Branding } from "./branding.ts";
 import { removeUnclaimedEnvelopeCertificates } from "./certificate-cleanup.ts";
 import {
@@ -80,11 +81,17 @@ import {
   storeRecipientEnvelopeCertificatePdf,
 } from "./services/pdf-finalize.ts";
 import { buildSigningInvitationEmail } from "./services/signing-invitation-email.ts";
+import {
+  buildSignerCompletionEmail,
+  buildSigningCodeEmail,
+} from "./services/signer-emails.ts";
+import { buildSignatureCardData } from "./services/signature-card.ts";
 import { readEmbedEvidence } from "./embedding.ts";
 import { issueSigningLink } from "./services/signing-links.ts";
 import { signingProviderById } from "./services/signing-providers.ts";
 import {
   buildEnvelopeCertificateKey,
+  buildEnvelopeSignatureCardKey,
   buildEnvelopeSignedPdfKey,
   buildSignatureImageKey,
 } from "./services/storage-keys.ts";
@@ -93,10 +100,12 @@ import {
   type StorageService,
 } from "./services/storage.ts";
 import { requireConfigValue } from "./services/service-config.ts";
+import { type FieldType, type SignerKind } from "./types/domain.ts";
 import {
-  RECIPIENT_DOWNLOAD_LINK_TTL_SECONDS,
-  type FieldType,
-} from "./types/domain.ts";
+  DEFAULT_SIGNER_LANGUAGE,
+  parseSignerLanguage,
+  type SignerLanguage,
+} from "./i18n/languages.ts";
 import { getEnv } from "./utils/env.ts";
 import { escapeHtml } from "./utils/html.ts";
 import {
@@ -107,7 +116,7 @@ import { describeEntryProblem, judgeRadioGroups } from "./field-choices.ts";
 import { consumeRateLimit, refundRateLimit } from "./security/rate-limit.ts";
 import {
   buildDisclosureSections,
-  CONSENT_STATEMENT,
+  consentStatement,
   disclosureSectionsAsText,
   getDisclosureVersion,
   normalizeCustomDisclosure,
@@ -157,9 +166,13 @@ type SigningEnvelopeRow = {
   revisionKey: string | null;
   revisionSha256: string | null;
   sentAt: number | null;
+  signatureCard: boolean;
+  signatureCardKey: string | null;
+  signatureCardSha256: string | null;
   signatureLevel: "advanced" | "qualified" | "simple";
   signatureProvider: string | null;
   signedPdfKey: string | null;
+  signerLanguage: SignerLanguage;
   sourcePdfFilename: string;
   sourcePdfHash: string;
   sourcePdfKey: string;
@@ -178,9 +191,12 @@ type SigningSignerRow = {
   email: string;
   envelopeId: string;
   id: string;
+  kind: SignerKind;
   lastNotifiedAt: number | null;
   lastNudgedAt: number | null;
   name: string;
+  organizationName: string | null;
+  organizationRole: string | null;
   role: "approver" | "signer";
   signOrder: number;
   signingStep: number | null;
@@ -295,15 +311,19 @@ const signingUnavailableStatusCodeMap: Record<
 };
 
 export class SigningAccessError extends Error {
+  /** The envelope's signer language, or English when the link is unknown. */
+  readonly language: SignerLanguage;
   readonly state: SigningUnavailableResponse["state"];
   readonly statusCode: number;
 
   constructor(
     state: SigningUnavailableResponse["state"],
     message = getSigningUnavailableMessage(state),
+    language: SignerLanguage = DEFAULT_SIGNER_LANGUAGE,
   ) {
     super(message);
     this.name = "SigningAccessError";
+    this.language = language;
     this.state = state;
     this.statusCode = signingUnavailableStatusCodeMap[state];
   }
@@ -356,10 +376,11 @@ function getSigningDeclineUrl(token: string): string {
   return `/api/signing/${encodeURIComponent(token)}/decline`;
 }
 
-function getSigningDoneRedirectPath(
+export function getSigningDoneRedirectPath(
   token: string,
   envelopeTitle: string,
   approved = false,
+  language: SignerLanguage = DEFAULT_SIGNER_LANGUAGE,
 ): string {
   const searchParams = new URLSearchParams();
 
@@ -369,7 +390,18 @@ function getSigningDoneRedirectPath(
     searchParams.set("approved", "1");
   }
 
+  if (language !== DEFAULT_SIGNER_LANGUAGE) {
+    searchParams.set("lang", language);
+  }
+
   return `/sign/${encodeURIComponent(token)}/done?${searchParams.toString()}`;
+}
+
+/** The language of what this envelope's signers see and receive. */
+function signerLanguageOf(
+  context: Pick<ResolvedSigningContext, "envelope">,
+): SignerLanguage {
+  return parseSignerLanguage(context.envelope.signerLanguage);
 }
 
 function normalizeSenderName(sender: SenderRow): string {
@@ -381,9 +413,6 @@ function getEnvelopeUrl(envelopeId: string): string {
 
   return new URL(`/envelopes/${envelopeId}`, appUrl).toString();
 }
-
-const RECIPIENT_DOWNLOAD_LINK_TTL_DAYS =
-  RECIPIENT_DOWNLOAD_LINK_TTL_SECONDS / (24 * 60 * 60);
 
 function buildCompletionSenderEmail(input: {
   branding: Branding;
@@ -478,64 +507,6 @@ function buildDeclineNotificationEmail(input: {
   };
 }
 
-function buildCompletionSignerEmail(input: {
-  attached: boolean;
-  branding: Branding;
-  /** True for someone who gets a copy without having signed. */
-  copyOnly?: boolean;
-  evidenceDownloadUrl: string;
-  envelopeId: string;
-  envelopeTitle: string;
-  senderName: string;
-  signerEmail: string;
-  signerName: string;
-  signedDownloadUrl: string;
-}) {
-  const subject = `"${input.envelopeTitle}" is fully signed`;
-  const textBody = [
-    `Hi ${input.signerName},`,
-    "",
-    `"${input.envelopeTitle}" from ${input.senderName} has been fully signed in ${input.branding.productName}.`,
-    ...(input.copyOnly
-      ? [`${input.senderName} asked for you to receive a copy.`]
-      : []),
-    input.attached
-      ? "The completed document and its certificate are attached. Keep them: they are your copy of the agreement."
-      : "The completed document and its certificate are ready.",
-    "",
-    `Download links (available for ${RECIPIENT_DOWNLOAD_LINK_TTL_DAYS} days; an expired link offers to send a new one):`,
-    `Signed PDF: ${input.signedDownloadUrl}`,
-    `Redacted certificate: ${input.evidenceDownloadUrl}`,
-  ].join("\n");
-  const htmlBody = [
-    `<p>Hi ${escapeHtml(input.signerName)},</p>`,
-    `<p>&ldquo;${escapeHtml(input.envelopeTitle)}&rdquo; from ${escapeHtml(input.senderName)} has been fully signed in ${escapeHtml(input.branding.productName)}.</p>`,
-    input.copyOnly
-      ? `<p>${escapeHtml(input.senderName)} asked for you to receive a copy.</p>`
-      : "",
-    input.attached
-      ? "<p>The completed document and its certificate are attached. Keep them: they are your copy of the agreement.</p>"
-      : "<p>The completed document and its certificate are ready.</p>",
-    `<p>Download links are available for ${RECIPIENT_DOWNLOAD_LINK_TTL_DAYS} days. An expired link offers to send a new one.</p>`,
-    `<p><a href="${escapeHtml(input.signedDownloadUrl)}">Download signed PDF</a><br /><a href="${escapeHtml(input.evidenceDownloadUrl)}">Download redacted certificate</a></p>`,
-  ].join("");
-  const legalFooter = withUserEmailLegalFooter(
-    {
-      htmlBody,
-      textBody,
-    },
-    input.branding,
-  );
-
-  return {
-    htmlBody: legalFooter.htmlBody,
-    subject,
-    template: "completion_notification" as const,
-    textBody: legalFooter.textBody,
-    to: input.signerEmail,
-  };
-}
-
 function mapEnvelopeRow(row: SigningEnvelopeRow) {
   return envelopeRecordSchema.parse(row);
 }
@@ -598,6 +569,10 @@ async function getEnvelopeRow(
           signature_provider AS "signatureProvider",
           revision_key AS "revisionKey",
           revision_sha256 AS "revisionSha256",
+          signer_language AS "signerLanguage",
+          signature_card AS "signatureCard",
+          signature_card_key AS "signatureCardKey",
+          signature_card_sha256 AS "signatureCardSha256",
           sent_at AS "sentAt",
           completed_at AS "completedAt",
           declined_at AS "declinedAt",
@@ -638,6 +613,9 @@ async function listSignerRows(
         declined_at AS "declinedAt",
         decline_reason AS "declineReason",
         signature_meaning AS "signatureMeaning",
+        kind,
+        organization_name AS "organizationName",
+        organization_role AS "organizationRole",
         user_id AS "userId",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
@@ -1213,7 +1191,11 @@ async function sendCompletionEmails(input: {
   emailService: EmailService;
   envelopeId: string;
   envelopeTitle: string;
+  /** Signers and copy recipients get their email in this language. */
+  language: SignerLanguage;
   sender: SenderRow;
+  /** The signature card is a file of its own, so each gets a link to it. */
+  separateSignatureCard: boolean;
   signers: Array<ReturnType<typeof signerRecordSchema.parse>>;
 }) {
   const fileNameStem =
@@ -1253,42 +1235,58 @@ async function sendCompletionEmails(input: {
         );
       }
 
-      const [signedLink, redactedEvidenceLink] = await Promise.all([
-        createRecipientDownloadLink(
-          {
-            envelopeId: input.envelopeId,
-            fileType: "signed",
-            issuedAt,
-            signerId: signer.id,
-          },
-          {
-            database: input.database,
-          },
-        ),
-        // Recipient certificate downloads resolve to the redacted certificate PDF.
-        createRecipientDownloadLink(
-          {
-            envelopeId: input.envelopeId,
-            fileType: "evidence",
-            issuedAt,
-            signerId: signer.id,
-          },
-          {
-            database: input.database,
-          },
-        ),
-      ]);
+      const [signedLink, redactedEvidenceLink, signatureCardLink] =
+        await Promise.all([
+          createRecipientDownloadLink(
+            {
+              envelopeId: input.envelopeId,
+              fileType: "signed",
+              issuedAt,
+              signerId: signer.id,
+            },
+            {
+              database: input.database,
+            },
+          ),
+          // Recipient certificate downloads resolve to the redacted certificate PDF.
+          createRecipientDownloadLink(
+            {
+              envelopeId: input.envelopeId,
+              fileType: "evidence",
+              issuedAt,
+              signerId: signer.id,
+            },
+            {
+              database: input.database,
+            },
+          ),
+          input.separateSignatureCard
+            ? createRecipientDownloadLink(
+                {
+                  envelopeId: input.envelopeId,
+                  fileType: "signature-card",
+                  issuedAt,
+                  signerId: signer.id,
+                },
+                {
+                  database: input.database,
+                },
+              )
+            : null,
+        ]);
 
       return {
         message: {
-          ...buildCompletionSignerEmail({
+          ...buildSignerCompletionEmail({
             attached: attach,
             branding,
             copyOnly: signer.copyOnly,
             envelopeId: input.envelopeId,
             envelopeTitle: input.envelopeTitle,
             evidenceDownloadUrl: redactedEvidenceLink.url,
+            language: input.language,
             senderName,
+            signatureCardDownloadUrl: signatureCardLink?.url ?? null,
             signedDownloadUrl: signedLink.url,
             signerEmail: signer.email,
             signerName: signer.name,
@@ -1385,6 +1383,7 @@ async function assertSignerChecksPassed(
     throw new SigningVerificationRequiredError({
       emailCodeSentAt: state.emailCodeSentAt,
       envelopeTitle: context.envelope.title,
+      language: signerLanguageOf(context),
       maskedEmail: maskEmailAddress(context.signer.email),
       pending,
       required,
@@ -1396,11 +1395,20 @@ async function assertSignerChecksPassed(
 }
 
 function signerAuditMetadata(context: ResolvedSigningContext) {
+  const representative = context.signer.kind === "representative";
+
   return {
     signerEmail: context.signer.email,
     signerId: context.signer.id,
     signerName: context.signer.name,
     signerOrder: context.signer.signOrder,
+    signerKind: (representative ? "representative" : "person") as SignerKind,
+    organizationName: representative
+      ? (context.signer.organizationName ?? null)
+      : null,
+    organizationRole: representative
+      ? (context.signer.organizationRole ?? null)
+      : null,
   };
 }
 
@@ -1528,32 +1536,20 @@ export async function sendSignerEmailCode(
   }
 
   const minutes = Math.round(EMAIL_CODE_TTL_SECONDS / 60);
-  const textBody = [
-    `Hi ${context.signer.name},`,
-    "",
-    `Your code to open "${context.envelope.title}" in ${branding.productName} is:`,
-    "",
-    issued.code,
-    "",
-    `It works for ${String(minutes)} minutes. If you did not just open a signing link, ignore this email.`,
-  ].join("\n");
-  const htmlBody = [
-    `<p>Hi ${escapeHtml(context.signer.name)},</p>`,
-    `<p>Your code to open &ldquo;${escapeHtml(context.envelope.title)}&rdquo; in ${escapeHtml(branding.productName)} is:</p>`,
-    `<p style="font-size:24px;font-weight:700;letter-spacing:4px">${issued.code}</p>`,
-    `<p>It works for ${String(minutes)} minutes. If you did not just open a signing link, ignore this email.</p>`,
-  ].join("");
-  const body = withUserEmailLegalFooter({ htmlBody, textBody }, branding);
   let delivery: Awaited<ReturnType<EmailService["send"]>>;
 
   try {
-    delivery = await emailService.send({
-      htmlBody: body.htmlBody,
-      subject: `Your code for "${context.envelope.title}"`,
-      template: "signing_code",
-      textBody: body.textBody,
-      to: context.signer.email,
-    });
+    delivery = await emailService.send(
+      buildSigningCodeEmail({
+        branding,
+        code: issued.code,
+        envelopeTitle: context.envelope.title,
+        language: signerLanguageOf(context),
+        minutes,
+        signerEmail: context.signer.email,
+        signerName: context.signer.name,
+      }),
+    );
   } catch (error) {
     // Not sent, so the signer may ask again at once.
     await database.query(
@@ -1822,6 +1818,7 @@ async function readSignerDisclosure(
   // Read fresh, not from the short settings cache, so the words and the
   // support address in them are the ones saved right now.
   const settings = resolveSettings(await readStoredSettings(database));
+  const language = signerLanguageOf(context);
   const customDisclosure = normalizeCustomDisclosure(
     settings.consentDisclosure,
   );
@@ -1832,19 +1829,22 @@ async function readSignerDisclosure(
       senderName: normalizeSenderName(context.sender),
     },
     customDisclosure,
+    language,
   );
 
   return {
     customDisclosure,
+    language,
     sections,
+    statement: consentStatement(language),
     // A custom disclosure is named by the words as this signer reads them,
     // filled in, so a change to the support address or the sender's name
     // after the page loaded is refused too, and the record holds the words
     // that were shown.
     version:
       customDisclosure === null
-        ? getDisclosureVersion(null)
-        : getDisclosureVersion(disclosureSectionsAsText(sections)),
+        ? getDisclosureVersion(null, language)
+        : getDisclosureVersion(disclosureSectionsAsText(sections), language),
   };
 }
 
@@ -1932,6 +1932,7 @@ export async function recordSignerConsent(
         metadata: {
           ...signerAuditMetadata(context),
           disclosureVersion,
+          language: disclosure.language,
           // The built-in words are known from their version. A custom
           // disclosure can be changed or taken away later, so the words the
           // signer saw, filled in as they read them, are kept with the
@@ -1941,7 +1942,7 @@ export async function recordSignerConsent(
             : {
                 disclosureText: disclosureSectionsAsText(disclosure.sections),
               }),
-          statement: CONSENT_STATEMENT,
+          statement: disclosure.statement,
         },
         userAgent: requestMeta.userAgent ?? null,
       },
@@ -1961,15 +1962,20 @@ export async function recordSignerConsent(
 async function getSpentSigningLinkState(
   tokenHash: string,
   database: DbExecutor,
-): Promise<SigningUnavailableResponse["state"]> {
+): Promise<{
+  language: SignerLanguage;
+  state: SigningUnavailableResponse["state"];
+}> {
   const spent = await queryOne<{
     envelopeStatus: SigningEnvelopeRow["status"];
+    signerLanguage: SignerLanguage | null;
     signerStatus: SigningSignerRow["status"];
   }>(
     database,
     `
       SELECT
         envelopes.status AS "envelopeStatus",
+        envelopes.signer_language AS "signerLanguage",
         signers.status AS "signerStatus"
       FROM signers
       JOIN envelopes ON envelopes.id = signers.envelope_id
@@ -1979,6 +1985,18 @@ async function getSpentSigningLinkState(
     [tokenHash],
   );
 
+  return {
+    language: parseSignerLanguage(spent?.signerLanguage),
+    state: spentSigningLinkState(spent),
+  };
+}
+
+function spentSigningLinkState(
+  spent: {
+    envelopeStatus: SigningEnvelopeRow["status"];
+    signerStatus: SigningSignerRow["status"];
+  } | null,
+): SigningUnavailableResponse["state"] {
   switch (spent?.envelopeStatus) {
     case "completed":
       return "completed";
@@ -2007,9 +2025,12 @@ async function resolveSigningContext(
   );
 
   if (!signerRow) {
-    throw new SigningAccessError(
-      await getSpentSigningLinkState(hashOpaqueToken(token), database),
+    const spent = await getSpentSigningLinkState(
+      hashOpaqueToken(token),
+      database,
     );
+
+    throw new SigningAccessError(spent.state, undefined, spent.language);
   }
 
   const envelopeRow = await getEnvelopeRow(signerRow.envelopeId, database);
@@ -2018,12 +2039,14 @@ async function resolveSigningContext(
     throw new SigningAccessError("expired");
   }
 
+  const language = parseSignerLanguage(envelopeRow.signerLanguage);
+
   if (envelopeRow.status === "voided") {
-    throw new SigningAccessError("voided");
+    throw new SigningAccessError("voided", undefined, language);
   }
 
   if (envelopeRow.status === "declined") {
-    throw new SigningAccessError("declined");
+    throw new SigningAccessError("declined", undefined, language);
   }
 
   const signers = (await listSignerRows(envelopeRow.id, database)).map(
@@ -2032,18 +2055,19 @@ async function resolveSigningContext(
   const signer = signers.find((entry) => entry.id === signerRow.id);
 
   if (!signer) {
-    throw new SigningAccessError("expired");
+    throw new SigningAccessError("expired", undefined, language);
   }
 
   if (signer.status === "signed") {
     throw new SigningAccessError(
       "already-signed",
       isApprover(signer) ? "You've already approved this document." : undefined,
+      language,
     );
   }
 
   if (typeof signer.signOrder !== "number") {
-    throw new SigningAccessError("expired");
+    throw new SigningAccessError("expired", undefined, language);
   }
 
   const now = Math.floor(Date.now() / 1000);
@@ -2058,13 +2082,13 @@ async function resolveSigningContext(
     // The envelope's own deadline, whatever the link says.
     isEnvelopeExpired(envelopeRow, now)
   ) {
-    throw new SigningAccessError("expired");
+    throw new SigningAccessError("expired", undefined, language);
   }
 
   const sender = await getSenderRow(envelopeRow.userId, database);
 
   if (!sender) {
-    throw new SigningAccessError("expired");
+    throw new SigningAccessError("expired", undefined, language);
   }
 
   return {
@@ -2168,13 +2192,14 @@ export async function getSigningPayloadForToken(
     currentSignerFields,
     disclosure: {
       sections: disclosure.sections,
-      statement: CONSENT_STATEMENT,
+      statement: disclosure.statement,
       version: disclosure.version,
     },
     declineUrl: getSigningDeclineUrl(token),
     documentUrl: getSigningDocumentUrl(token),
     envelopeId: context.envelope.id,
     envelopeTitle: context.envelope.title,
+    language: disclosure.language,
     pageCount: context.envelope.pageCount,
     pages: context.pages,
     part11:
@@ -2203,8 +2228,17 @@ export async function getSigningPayloadForToken(
     signer: {
       email: context.signer.email,
       id: context.signer.id,
+      kind: context.signer.kind ?? "person",
       name: context.signer.name,
       order: context.signer.signOrder,
+      organizationName:
+        context.signer.kind === "representative"
+          ? (context.signer.organizationName ?? null)
+          : null,
+      organizationRole:
+        context.signer.kind === "representative"
+          ? (context.signer.organizationRole ?? null)
+          : null,
       role: isApprover(context.signer) ? "approver" : "signer",
     },
     ...(isApprover(context.signer)
@@ -2755,9 +2789,15 @@ async function submitSigningOnce(
   const embedded = context.signer.id
     ? await readEmbedEvidence(context.envelope.id, context.signer.id, database)
     : null;
+  const language = signerLanguageOf(context);
   const doneRedirectPath = embedded?.origin
-    ? `/embed/sign/${encodeURIComponent(token)}/done?${new URLSearchParams({ origin: embedded.origin, title: context.envelope.title, ...(approval ? { approved: "1" } : {}) }).toString()}`
-    : getSigningDoneRedirectPath(token, context.envelope.title, approval);
+    ? `/embed/sign/${encodeURIComponent(token)}/done?${new URLSearchParams({ origin: embedded.origin, title: context.envelope.title, ...(approval ? { approved: "1" } : {}), ...(language !== DEFAULT_SIGNER_LANGUAGE ? { lang: language } : {}) }).toString()}`
+    : getSigningDoneRedirectPath(
+        token,
+        context.envelope.title,
+        approval,
+        language,
+      );
 
   if (approval !== isApprover(context.signer)) {
     throw new SigningMutationError(
@@ -3112,6 +3152,7 @@ async function submitSigningOnce(
               branding: await getBranding(),
               envelopeTitle: context.envelope.title,
               expiresAt: nextSignerDeadline,
+              language: signerLanguageOf(context),
               role: nextSignerDelivery.role,
               senderName: normalizeSenderName(context.sender),
               signerEmail: nextSignerDelivery.email,
@@ -3187,8 +3228,19 @@ async function submitSigningOnce(
     ];
 
     // The seal's key and the install's name, read before the transaction:
-    // sealing inside it then needs no second connection from the pool.
+    // sealing inside it then needs no second connection from the pool. The
+    // branding and logo the signature card shows are read here for the same
+    // reason.
     const seal = await loadInstallSealer();
+    const withSignatureCard = context.envelope.signatureCard === true;
+    const cardBranding = withSignatureCard ? await getBranding() : null;
+    const cardLogo = withSignatureCard ? await readBrandLogo(database) : null;
+
+    if (withSignatureCard && providerSignature) {
+      // Its own file: pages added after a provider's signature would make
+      // that signature invalid.
+      storedArtifactKeys.push(buildEnvelopeSignatureCardKey(storageIdentity));
+    }
     // Set once this submission may have stored the final files.
     let finalArtifactsStored = false;
     let finalArtifacts: Awaited<ReturnType<typeof finalizeEnvelope>>;
@@ -3239,6 +3291,21 @@ async function submitSigningOnce(
         // a second submission at the same time waits, then stops above.
         finalArtifactsStored = true;
 
+        // finalizeEnvelope sets the card's completion time to its own.
+        const signatureCard = cardBranding
+          ? buildSignatureCardData({
+              appUrl: getEnv().appUrl ?? null,
+              auditEvents,
+              branding: cardBranding,
+              completedAt: submittedAt,
+              envelope: context.envelope,
+              fields: completedFields,
+              logo: cardLogo,
+              sender: context.sender,
+              signers: completedSigners,
+            })
+          : null;
+
         const artifacts = await finalizeEnvelope(
           {
             auditEvents,
@@ -3246,6 +3313,7 @@ async function submitSigningOnce(
             envelope: context.envelope,
             fields: completedFields,
             pages: context.pages,
+            signatureCard,
             signers: completedSigners,
             sourcePdf: {
               bucketName: sourcePdfHead.bucketName,
@@ -3346,7 +3414,9 @@ async function submitSigningOnce(
               updated_at = $4,
               signed_pdf_sha256 = $6,
               evidence_sha256 = $7,
-              recipient_evidence_sha256 = $8
+              recipient_evidence_sha256 = $8,
+              signature_card_key = $9,
+              signature_card_sha256 = $10
             WHERE id = $5
               AND status = 'sent'
           `,
@@ -3359,6 +3429,8 @@ async function submitSigningOnce(
             artifacts.signedPdf.sha256,
             artifacts.certificate.sha256,
             artifacts.recipientCertificate.sha256,
+            artifacts.signatureCard?.key ?? null,
+            artifacts.signatureCard?.sha256 ?? null,
           ],
         );
 
@@ -3423,7 +3495,9 @@ async function submitSigningOnce(
         emailService,
         envelopeId: context.envelope.id,
         envelopeTitle: context.envelope.title,
+        language: signerLanguageOf(context),
         sender: context.sender,
+        separateSignatureCard: finalArtifacts.signatureCard !== null,
         signers: completedSigners,
       });
     } catch (error) {

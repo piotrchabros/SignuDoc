@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { SIGNER_LANGUAGES } from "../types/domain.ts";
 import {
   auditActorTypes,
   auditEventTypes,
@@ -170,8 +171,20 @@ export const envelopeRecordSchema = z.object({
   /** The PDF as the last signer signed it, for provider signatures. */
   revisionKey: z.string().trim().min(1).nullable().optional(),
   revisionSha256: sourcePdfHashSchema.nullable().optional(),
+  /** The language of what signers see and receive. Left out means English. */
+  signerLanguage: z.enum(SIGNER_LANGUAGES).optional(),
+  /** Whether the signature card is added. Left out means no card. */
+  signatureCard: z.boolean().optional(),
+  signatureCardKey: z.string().min(1).nullable().optional(),
+  signatureCardSha256: sourcePdfHashSchema.nullable().optional(),
   createdAt: unixTimestampSchema,
   updatedAt: unixTimestampSchema,
+});
+
+/** Options chosen when an envelope is created. */
+export const envelopeOptionsSchema = z.object({
+  signerLanguage: z.enum(SIGNER_LANGUAGES).default("en"),
+  signatureCard: z.boolean().default(true),
 });
 
 export type CreateEnvelopeResponse = z.infer<

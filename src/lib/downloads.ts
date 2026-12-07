@@ -40,7 +40,10 @@ type EnvelopeRow = {
   id: string;
   pageCount: number;
   sentAt: number | null;
+  signatureCardKey: string | null;
+  signatureCardSha256: string | null;
   signedPdfKey: string | null;
+  signerLanguage: string;
   sourcePdfFilename: string;
   sourcePdfHash: string;
   sourcePdfKey: string;
@@ -211,6 +214,9 @@ async function getEnvelopeById(
         source_pdf_size_bytes AS "sourcePdfSizeBytes",
         page_count AS "pageCount",
         signed_pdf_key AS "signedPdfKey",
+        signature_card_key AS "signatureCardKey",
+        signature_card_sha256 AS "signatureCardSha256",
+        signer_language AS "signerLanguage",
         evidence_key AS "evidenceKey",
         source_pdf_hash AS "sourcePdfHash",
         signed_pdf_sha256 AS "signedPdfSha256",
@@ -249,6 +255,9 @@ async function getEnvelopeByIdForUser(
         source_pdf_size_bytes AS "sourcePdfSizeBytes",
         page_count AS "pageCount",
         signed_pdf_key AS "signedPdfKey",
+        signature_card_key AS "signatureCardKey",
+        signature_card_sha256 AS "signatureCardSha256",
+        signer_language AS "signerLanguage",
         evidence_key AS "evidenceKey",
         source_pdf_hash AS "sourcePdfHash",
         signed_pdf_sha256 AS "signedPdfSha256",
@@ -537,8 +546,12 @@ function buildDownloadFileName(
   const safeTitle =
     sanitizeFileNameSegment(envelope.title) || `envelope-${envelope.id}`;
 
-  return fileType === "signed"
-    ? `${safeTitle} - signed.pdf`
+  if (fileType === "signed") {
+    return `${safeTitle} - signed.pdf`;
+  }
+
+  return fileType === "signature-card"
+    ? `${safeTitle} - signature card.pdf`
     : `${safeTitle} - certificate.pdf`;
 }
 
@@ -654,6 +667,44 @@ async function buildSignedPdfDownload(
     fileName: buildDownloadFileName(envelope, "signed"),
     fileType: "signed",
     key: envelope.signedPdfKey ?? envelope.sourcePdfKey,
+  };
+}
+
+/**
+ * The signature card kept beside a provider-signed PDF. Pages cannot be
+ * added after those signatures, so it is a file of its own. It is never
+ * made again: its fingerprint was recorded when signing finished.
+ */
+async function buildSignatureCardDownload(
+  envelope: EnvelopeRecord,
+  storageService: StorageService,
+): Promise<EnvelopeDownloadResult> {
+  if (envelope.status !== "completed") {
+    throw new DownloadAccessError(
+      "Signature card downloads are available only for completed envelopes.",
+      409,
+    );
+  }
+
+  if (!envelope.signatureCardKey) {
+    throw new DownloadAccessError(
+      "This envelope has no separate signature card.",
+      404,
+    );
+  }
+
+  const cardObject = await storageService.headObject(envelope.signatureCardKey);
+
+  if (!cardObject.exists) {
+    throw new DownloadAccessError("This file is no longer available.", 404);
+  }
+
+  return {
+    contentType: cardObject.contentType ?? "application/pdf",
+    envelopeId: envelope.id,
+    fileName: buildDownloadFileName(envelope, "signature-card"),
+    fileType: "signature-card",
+    key: cardObject.key,
   };
 }
 
@@ -779,6 +830,10 @@ export async function getSenderEnvelopeDownload(
     return buildSignedPdfDownload(envelope, database, storageService);
   }
 
+  if (parsedFileType === "signature-card") {
+    return buildSignatureCardDownload(envelope, storageService);
+  }
+
   return buildCertificateDownload(envelope, database, storageService);
 }
 
@@ -836,6 +891,10 @@ export async function getPublicEnvelopeDownloadForToken(
     return buildSignedPdfDownload(envelope, database, storageService);
   }
 
+  if (fileType === "signature-card") {
+    return buildSignatureCardDownload(envelope, storageService);
+  }
+
   return buildCertificateDownload(envelope, database, storageService, {
     redactForRecipients: true,
   });
@@ -864,7 +923,7 @@ type StoredDownloadToken = {
 };
 
 /**
- * Puts a new pair of links in place of a signer's stored ones and returns
+ * Puts a new set of links in place of a signer's stored ones and returns
  * the old rows. Call it inside a transaction. The signer's rows are locked
  * first, so two renewals for the same signer take turns, and the links are
  * stored together or not at all.
@@ -883,6 +942,7 @@ async function replaceRecipientDownloadLinks(
 ): Promise<{
   evidenceLink: IssuedDownloadLink;
   previousTokens: StoredDownloadToken[];
+  signatureCardLink: IssuedDownloadLink | null;
   signedLink: IssuedDownloadLink | null;
 }> {
   const previousTokens = await queryMany<StoredDownloadToken>(
@@ -924,6 +984,19 @@ async function replaceRecipientDownloadLinks(
           { database: tx },
         )
       : null;
+  // Only a provider-signed envelope keeps its card as a separate file.
+  const signatureCardLink =
+    envelope.status === "completed" && envelope.signatureCardKey
+      ? await createRecipientDownloadLink(
+          {
+            envelopeId: envelope.id,
+            fileType: "signature-card",
+            issuedAt,
+            signerId,
+          },
+          { database: tx },
+        )
+      : null;
   const evidenceLink = await createRecipientDownloadLink(
     {
       envelopeId: envelope.id,
@@ -934,7 +1007,7 @@ async function replaceRecipientDownloadLinks(
     { database: tx },
   );
 
-  return { evidenceLink, previousTokens, signedLink };
+  return { evidenceLink, previousTokens, signatureCardLink, signedLink };
 }
 
 /**
@@ -952,6 +1025,7 @@ export async function renewRecipientDownloadLinks(
     sendLinks: (input: {
       envelope: EnvelopeRecord;
       evidenceUrl: string;
+      signatureCardUrl: string | null;
       signedUrl: string | null;
       signer: SignerRecord;
     }) => Promise<void>;
@@ -993,14 +1067,16 @@ export async function renewRecipientDownloadLinks(
   // The new links are stored in a transaction of their own, which ends
   // before the email is sent: a database connection is not held while the
   // mail provider answers.
-  const { evidenceLink, previousTokens, signedLink } = isPool(database)
-    ? await withTransaction(replaceLinks, database)
-    : await replaceLinks(database);
+  const { evidenceLink, previousTokens, signatureCardLink, signedLink } =
+    isPool(database)
+      ? await withTransaction(replaceLinks, database)
+      : await replaceLinks(database);
 
   try {
     await sendLinks({
       envelope,
       evidenceUrl: evidenceLink.url,
+      signatureCardUrl: signatureCardLink?.url ?? null,
       signedUrl: signedLink?.url ?? null,
       signer,
     });
@@ -1010,8 +1086,11 @@ export async function renewRecipientDownloadLinks(
       ...(signedLink
         ? [["signed", signedLink.tokenHash] as [string, string]]
         : []),
+      ...(signatureCardLink
+        ? [["signature-card", signatureCardLink.tokenHash] as [string, string]]
+        : []),
     ]);
-    // The email did not go out, so the old links go back, both or neither,
+    // The email did not go out, so the old links go back, all or none,
     // and the signer can ask again.
     const restoreLinks = async (tx: DbExecutor) => {
       for (const previous of previousTokens) {

@@ -344,6 +344,107 @@ test("a list of more than the limit is refused", async () => {
   );
 });
 
+test("the language and signature card default to English and on", async () => {
+  const form = new FormData();
+
+  form.set("title", "Lease");
+  form.append("file", new File(["a"], "lease.pdf"));
+
+  for (const value of [
+    await normalizeCreateRequest(formRequest(form), USER_ID),
+    await normalizeCreateRequest(
+      jsonRequest({
+        filename: "a.pdf",
+        title: "Lease",
+        uploadKey: pendingKey(),
+      }),
+      USER_ID,
+    ),
+    await normalizeCreateRequest(
+      jsonRequest({
+        files: [{ filename: "a.pdf", uploadKey: pendingKey() }],
+        title: "Lease",
+      }),
+      USER_ID,
+    ),
+  ]) {
+    assert.deepEqual(assertRequest(value).options, {
+      signatureCard: true,
+      signerLanguage: "en",
+    });
+  }
+});
+
+test("the language and signature card chosen with the upload are kept", async () => {
+  const form = new FormData();
+
+  form.set("title", "Lease");
+  form.set("signerLanguage", "pl");
+  form.set("signatureCard", "false");
+  form.append("file", new File(["a"], "lease.pdf"));
+
+  for (const value of [
+    await normalizeCreateRequest(formRequest(form), USER_ID),
+    await normalizeCreateRequest(
+      jsonRequest({
+        filename: "a.pdf",
+        signatureCard: false,
+        signerLanguage: "pl",
+        title: "Lease",
+        uploadKey: pendingKey(),
+      }),
+      USER_ID,
+    ),
+    await normalizeCreateRequest(
+      jsonRequest({
+        files: [{ filename: "a.pdf", uploadKey: pendingKey() }],
+        signatureCard: false,
+        signerLanguage: "pl",
+        title: "Lease",
+      }),
+      USER_ID,
+    ),
+  ]) {
+    assert.deepEqual(assertRequest(value).options, {
+      signatureCard: false,
+      signerLanguage: "pl",
+    });
+  }
+});
+
+test("an unknown language or signature card value is refused", async () => {
+  for (const [name, value] of [
+    ["signerLanguage", "de"],
+    ["signatureCard", "yes"],
+  ]) {
+    const form = new FormData();
+
+    form.set("title", "Lease");
+    form.set(name, value);
+    form.append("file", new File(["a"], "lease.pdf"));
+
+    await assertErrorResponse(
+      await normalizeCreateRequest(formRequest(form), USER_ID),
+      400,
+      "Invalid envelope request.",
+    );
+  }
+
+  await assertErrorResponse(
+    await normalizeCreateRequest(
+      jsonRequest({
+        filename: "a.pdf",
+        signerLanguage: "de",
+        title: "Lease",
+        uploadKey: pendingKey(),
+      }),
+      USER_ID,
+    ),
+    400,
+    "Invalid envelope request.",
+  );
+});
+
 test("one source comes back byte for byte under its own name", async () => {
   const pdf = await createPdf([[200, 300]]);
   const assembled = await assembleSourcePdf(
