@@ -95,3 +95,28 @@ test("using a template takes a title and one person for each signer", () => {
     false,
   );
 });
+
+test("a template signer can be an organization representative", () => {
+  const parsed = useTemplateSchema.parse({
+    signers: [
+      {
+        email: "a@example.com",
+        kind: "representative",
+        name: "Ann",
+        organizationName: " Acme Ltd ",
+        organizationRole: "CEO",
+      },
+    ],
+    title: "Lease",
+  });
+
+  assert.equal(parsed.signers[0]?.kind, "representative");
+  assert.equal(parsed.signers[0]?.organizationName, "Acme Ltd");
+  assert.equal(
+    useTemplateSchema.safeParse({
+      signers: [{ email: "a@example.com", kind: "company", name: "Ann" }],
+      title: "Lease",
+    }).success,
+    false,
+  );
+});

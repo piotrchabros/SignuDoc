@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import { signatureMeanings } from "../types/domain.ts";
+import {
+  SIGNER_LANGUAGES,
+  signatureMeanings,
+  signerKinds,
+} from "../types/domain.ts";
+import type { SignerLanguage } from "../i18n/languages.ts";
 import { envelopePageSchema } from "./envelope.ts";
 import { fieldInputMethodSchema, fieldTypeSchema } from "./field.ts";
 import {
@@ -75,6 +80,8 @@ export const signingPayloadSchema = z.object({
   documentUrl: z.string().trim().min(1),
   envelopeId: idSchema,
   envelopeTitle: envelopeTitleSchema,
+  /** The language of the signing page. Left out means English. */
+  language: z.enum(SIGNER_LANGUAGES).optional(),
   pageCount: z.number().int().positive(),
   pages: z.array(envelopePageSchema),
   /**
@@ -105,10 +112,13 @@ export const signingPayloadSchema = z.object({
   signer: z.object({
     email: emailSchema,
     id: idSchema,
+    kind: z.enum(signerKinds).optional(),
     name: nameSchema,
     order: z.number().int().positive(),
     // An approver approves or rejects; there are no fields to fill in.
     role: z.enum(["signer", "approver"]).optional(),
+    organizationName: z.string().nullable().optional(),
+    organizationRole: z.string().nullable().optional(),
   }),
   /** Where an approver's approval is sent. */
   approveUrl: z.string().trim().min(1).optional(),
@@ -176,6 +186,7 @@ export const approvalSubmissionSchema = z.object({
 export type SigningVerificationState = {
   emailCodeSentAt: number | null;
   envelopeTitle: string;
+  language?: SignerLanguage;
   maskedEmail: string;
   pending: Array<"access_code" | "account" | "email_code">;
   required: Array<"access_code" | "account" | "email_code">;

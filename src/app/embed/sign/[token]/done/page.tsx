@@ -1,4 +1,5 @@
 import { SigningDoneShell } from "@/components/signing/signing-done-shell";
+import { parseSignerLanguage } from "@/lib/i18n/languages";
 
 // Where an embedded signer lands after signing. The page that frames it was
 // told already (signudoc:signed); this is what the signer sees meanwhile.
@@ -6,6 +7,7 @@ import { SigningDoneShell } from "@/components/signing/signing-done-shell";
 type EmbedSignDonePageProps = {
   searchParams?: Promise<{
     approved?: string | string[];
+    lang?: string | string[];
     title?: string | string[];
   }>;
 };
@@ -17,12 +19,16 @@ export default async function EmbedSignDonePage({
   const envelopeTitle = Array.isArray(resolved?.title)
     ? resolved.title[0]
     : resolved?.title;
+  const language = parseSignerLanguage(
+    Array.isArray(resolved?.lang) ? resolved.lang[0] : resolved?.lang,
+  );
 
   return (
     <SigningDoneShell
       approved={resolved?.approved === "1"}
       embedded
       envelopeTitle={envelopeTitle}
+      language={language}
     />
   );
 }

@@ -9,6 +9,8 @@ import {
 } from "./db/connection.ts";
 import { sharesTeamCondition } from "./envelope-access.ts";
 import { emailSchema, nameSchema } from "./schemas/common.ts";
+import { missingOrganizationNameMessage } from "./schemas/signer.ts";
+import { type SignerKind, signerKinds } from "./types/domain.ts";
 
 // Address book ("Contacts" in the app): people a user saves to pick as
 // signers later. A contact belongs to the user who saved it, and only they
@@ -28,7 +30,11 @@ export type AddressBookContact = {
   editable: boolean;
   email: string;
   id: string;
+  /** A private person, or someone who represents an organization. */
+  kind: SignerKind;
   name: string;
+  organizationName: string | null;
+  organizationRole: string | null;
   ownerName: string | null;
   ownerUserId: string;
   phone: string | null;
@@ -67,24 +73,63 @@ function blankToNull(value: unknown): unknown {
   return trimmedValue.length > 0 ? trimmedValue : null;
 }
 
-export const addressBookContactInputSchema = z.object({
-  company: z.preprocess(
-    blankToNull,
-    z.string().max(120, "Keep the company to 120 characters.").nullable(),
-  ),
-  email: emailSchema,
-  name: nameSchema,
-  phone: z.preprocess(
-    blankToNull,
-    z
-      .string()
-      .regex(
-        /^[+0-9 ()./-]{3,40}$/,
-        "Enter a phone number of 3 to 40 digits, spaces and + ( ) . / -.",
-      )
-      .nullable(),
-  ),
-});
+export const addressBookContactInputSchema = z
+  .object({
+    // The old name for organizationName, still accepted. Both columns are
+    // written, so a rollback keeps working.
+    company: z.preprocess(
+      blankToNull,
+      z
+        .string()
+        .max(160, "Keep the organization to 160 characters.")
+        .nullable(),
+    ),
+    email: emailSchema,
+    kind: z.enum(signerKinds).default("person"),
+    name: nameSchema,
+    organizationName: z.preprocess(
+      blankToNull,
+      z
+        .string()
+        .max(160, "Keep the organization to 160 characters.")
+        .nullable(),
+    ),
+    organizationRole: z.preprocess(
+      blankToNull,
+      z.string().max(120, "Keep the role to 120 characters.").nullable(),
+    ),
+    phone: z.preprocess(
+      blankToNull,
+      z
+        .string()
+        .regex(
+          /^[+0-9 ()./-]{3,40}$/,
+          "Enter a phone number of 3 to 40 digits, spaces and + ( ) . / -.",
+        )
+        .nullable(),
+    ),
+  })
+  .superRefine((contact, ctx) => {
+    if (
+      contact.kind === "representative" &&
+      !(contact.organizationName ?? contact.company)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: missingOrganizationNameMessage,
+        path: ["organizationName"],
+      });
+    }
+  })
+  .transform((contact) => {
+    const organizationName = contact.organizationName ?? contact.company;
+
+    return {
+      ...contact,
+      company: organizationName,
+      organizationName,
+    };
+  });
 
 export type AddressBookContactInput = z.infer<
   typeof addressBookContactInputSchema
@@ -132,6 +177,9 @@ function contactColumns(viewer: string): string {
     c.name,
     c.email,
     c.company,
+    c.kind,
+    c.organization_name AS "organizationName",
+    c.organization_role AS "organizationRole",
     c.phone,
     c.user_id AS "ownerUserId",
     owner.name AS "ownerName",
@@ -151,6 +199,7 @@ function searchCondition(search: string): string {
     c.name ILIKE ${search} ESCAPE '\\'
     OR c.email ILIKE ${search} ESCAPE '\\'
     OR c.company ILIKE ${search} ESCAPE '\\'
+    OR c.organization_name ILIKE ${search} ESCAPE '\\'
   )`;
 }
 
@@ -214,7 +263,7 @@ function isUniqueViolation(error: unknown): boolean {
 /**
  * The contacts the viewer may see, by name: their own and, unless `scope`
  * is "mine", their teammates'. `query` narrows them by name, email address
- * or company.
+ * organization.
  */
 export async function listVisibleContacts(
   viewerUserId: string,
@@ -308,11 +357,23 @@ export async function createContact(
   const inserted = await database.query(
     `
       INSERT INTO address_book_contacts (
-        id, user_id, name, email, company, phone, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+        id, user_id, name, email, company, phone, kind, organization_name,
+        organization_role, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
       ON CONFLICT (user_id, lower(email)) DO NOTHING
     `,
-    [id, userId, parsed.name, parsed.email, parsed.company, parsed.phone, now],
+    [
+      id,
+      userId,
+      parsed.name,
+      parsed.email,
+      parsed.company,
+      parsed.phone,
+      parsed.kind,
+      parsed.organizationName,
+      parsed.organizationRole,
+      now,
+    ],
   );
 
   if (inserted.rowCount !== 1) {
@@ -343,7 +404,8 @@ export async function updateContact(
     updated = await database.query(
       `
         UPDATE address_book_contacts
-        SET name = $3, email = $4, company = $5, phone = $6, updated_at = $7
+        SET name = $3, email = $4, company = $5, phone = $6, kind = $7,
+          organization_name = $8, organization_role = $9, updated_at = $10
         WHERE user_id = $1 AND id = $2
       `,
       [
@@ -353,6 +415,9 @@ export async function updateContact(
         parsed.email,
         parsed.company,
         parsed.phone,
+        parsed.kind,
+        parsed.organizationName,
+        parsed.organizationRole,
         now,
       ],
     );

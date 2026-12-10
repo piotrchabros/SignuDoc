@@ -38,6 +38,8 @@ type AccountClosureRequestRow = {
 type EnvelopeArtifactRow = {
   evidenceKey: string | null;
   id: string;
+  /** The separate signature card of a provider-signed envelope. */
+  signatureCardKey: string | null;
   signedPdfKey: string | null;
   sourcePdfKey: string;
   status: "completed" | "declined" | "draft" | "sent" | "voided";
@@ -141,6 +143,7 @@ async function listStaleDraftEnvelopes(
         status,
         source_pdf_key AS "sourcePdfKey",
         signed_pdf_key AS "signedPdfKey",
+        signature_card_key AS "signatureCardKey",
         evidence_key AS "evidenceKey",
         updated_at AS "updatedAt"
       FROM envelopes
@@ -165,6 +168,7 @@ async function listEnvelopeArtifactsForUser(
         status,
         source_pdf_key AS "sourcePdfKey",
         signed_pdf_key AS "signedPdfKey",
+        signature_card_key AS "signatureCardKey",
         evidence_key AS "evidenceKey",
         updated_at AS "updatedAt"
       FROM envelopes
@@ -255,7 +259,13 @@ async function deleteThumbnailStoredMeanwhile(
 function buildEnvelopeStorageKeys(
   envelope: Pick<
     EnvelopeArtifactRow,
-    "evidenceKey" | "id" | "signedPdfKey" | "sourcePdfKey" | "status" | "userId"
+    | "evidenceKey"
+    | "id"
+    | "signatureCardKey"
+    | "signedPdfKey"
+    | "sourcePdfKey"
+    | "status"
+    | "userId"
   >,
   fieldImageKeys: readonly string[],
 ): string[] {
@@ -267,6 +277,10 @@ function buildEnvelopeStorageKeys(
 
   if (envelope.signedPdfKey) {
     keys.add(envelope.signedPdfKey);
+  }
+
+  if (envelope.signatureCardKey) {
+    keys.add(envelope.signatureCardKey);
   }
 
   if (envelope.evidenceKey) {
@@ -844,6 +858,7 @@ async function listFinishedEnvelopesToHandle(
         e.title,
         e.source_pdf_key AS "sourcePdfKey",
         e.signed_pdf_key AS "signedPdfKey",
+        e.signature_card_key AS "signatureCardKey",
         e.evidence_key AS "evidenceKey",
         e.updated_at AS "updatedAt",
         e.retention_warned_at AS "retentionWarnedAt",
@@ -1029,6 +1044,7 @@ async function listEnvelopeArtifacts(
         status,
         source_pdf_key AS "sourcePdfKey",
         signed_pdf_key AS "signedPdfKey",
+        signature_card_key AS "signatureCardKey",
         evidence_key AS "evidenceKey",
         updated_at AS "updatedAt"
       FROM envelopes

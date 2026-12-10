@@ -599,7 +599,9 @@ export function OrganizationSettings({
 
         {!values.hosted ? <TeamsPanel /> : null}
 
-        {!values.hosted ? <CompanySignersPanel /> : null}
+        {!values.hosted ? (
+          <CompanySignersPanel organizationName={values.organizationName} />
+        ) : null}
 
         {!values.hosted ? (
           <SecurityPanel

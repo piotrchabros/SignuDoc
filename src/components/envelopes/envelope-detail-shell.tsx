@@ -16,6 +16,7 @@ import { type ReactNode, useState } from "react";
 import { DocumentThumbnail } from "@/components/shared/document-thumbnail";
 import { ShellButton } from "@/components/shared/form-shell";
 import { Textarea } from "@/components/ui/textarea";
+import { SIGNER_LANGUAGE_LABELS } from "@/lib/i18n/languages";
 import { StatusPanel } from "@/components/shared/status-panel";
 import { SaveTemplateDialog } from "@/components/templates/save-template-dialog";
 import {
@@ -68,7 +69,7 @@ type EnvelopeStatus = "draft" | "sent" | "completed" | "declined" | "voided";
 type SignerStatus = "signed" | "waiting" | "declined" | "pending";
 
 type TimelineTone = "accent" | "danger" | "neutral" | "success";
-type DownloadFileType = "evidence" | "signed";
+type DownloadFileType = "evidence" | "signature-card" | "signed";
 
 type EnvelopeDetailSigner = {
   color?: string;
@@ -77,6 +78,10 @@ type EnvelopeDetailSigner = {
   metaLabel: string;
   name: string;
   order: number;
+  /** A representative signs for an organization, in a role. */
+  kind?: "person" | "representative";
+  organizationName?: string | null;
+  organizationRole?: string | null;
   /** An approver's "signed" is shown as approved, "declined" as rejected. */
   role?: "approver" | "signer";
   status: SignerStatus;
@@ -627,6 +632,14 @@ export function EnvelopeDetailShell({
                     {record.signatureTypeLabel}
                   </span>
                 ) : null}
+                <span className="pill pill-neutral">
+                  {SIGNER_LANGUAGE_LABELS[record.signerLanguage].native}
+                </span>
+                <span className="pill pill-neutral">
+                  {record.signatureCard
+                    ? "Signature card added"
+                    : "No signature card"}
+                </span>
               </div>
             </div>
           </div>
@@ -683,6 +696,14 @@ export function EnvelopeDetailShell({
                 >
                   Download certificate
                 </ShellButton>
+                {record.hasSignatureCardFile ? (
+                  <ShellButton
+                    onClick={() => handleDownload("signature-card")}
+                    variant="secondary"
+                  >
+                    Download signature card
+                  </ShellButton>
+                ) : null}
                 <ShellButton onClick={() => handleDownload("signed")}>
                   <DownloadIcon
                     aria-hidden="true"
@@ -926,6 +947,14 @@ export function EnvelopeDetailShell({
                           <p className="truncate text-sm text-(--secondary)">
                             {signer.email}
                           </p>
+                          {signer.kind === "representative" &&
+                          signer.organizationName ? (
+                            <p className="truncate text-sm text-(--secondary)">
+                              {signer.organizationRole
+                                ? `${signer.organizationRole}, ${signer.organizationName}`
+                                : signer.organizationName}
+                            </p>
+                          ) : null}
                         </div>
 
                         <div className="flex items-center gap-2 sm:flex-col sm:items-end sm:gap-1.5">

@@ -54,3 +54,48 @@ test("Back from Add signers stays in the same draft", async ({
   ).toBeVisible();
   expect(await countDrafts(TITLE)).toBe(1);
 });
+
+test("the signing order the sender set is still set on coming back to Add signers", async ({
+  page,
+}, testInfo) => {
+  await signInAsAdministrator(page);
+
+  const pdfPath = await writeSamplePdf(testInfo.outputPath("order.pdf"));
+
+  await page.goto("/envelopes/new");
+  await page.getByLabel("Envelope title").fill("Order kept on the way back");
+  await page.getByLabel("Upload PDF").setInputFiles(pdfPath);
+  await page.getByRole("button", { name: "Next ->" }).click();
+  await expect(page).toHaveURL(/\/envelopes\/[^/]+\/signers$/);
+
+  const envelopeId =
+    /\/envelopes\/([^/]+)\/signers$/.exec(page.url())?.[1] ?? "";
+  const order = page.getByRole("switch", { name: "Set signing order" });
+
+  await page.getByLabel("Signer 1 name").fill("Odette Order");
+  await page.getByLabel("Signer 1 email").fill("odette.order@example.com");
+  await page.getByRole("button", { name: "+ Add another signer" }).click();
+  await page.getByLabel("Signer 2 name").fill("Otis Order");
+  await page.getByLabel("Signer 2 email").fill("otis.order@example.com");
+
+  // Left off, it is off on the way back: both signers share the one step.
+  await expect(order).toHaveAttribute("aria-checked", "false");
+  await page.getByRole("button", { name: "Next →" }).click();
+  await expect(page).toHaveURL(/\/prepare$/);
+  await page.goto(`/envelopes/${envelopeId}/signers`);
+  await expect(page.getByLabel("Signer 2 name")).toHaveValue("Otis Order");
+  await expect(order).toHaveAttribute("aria-checked", "false");
+
+  // Turned on, each signer has a step of their own, and it comes back on.
+  await order.click();
+  await expect(order).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("button", { name: "Next →" }).click();
+  await expect(page).toHaveURL(/\/prepare$/);
+  await page.getByRole("link", { exact: true, name: "Back" }).click();
+  await expect(page).toHaveURL(new RegExp(`/envelopes/${envelopeId}/signers$`));
+  await expect(page.getByLabel("Signer 2 name")).toHaveValue("Otis Order");
+  await expect(order).toHaveAttribute("aria-checked", "true");
+  await expect(
+    page.getByRole("checkbox", { name: "Sign at the same time as Signer 1" }),
+  ).not.toBeChecked();
+});

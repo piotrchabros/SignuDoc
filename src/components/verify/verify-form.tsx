@@ -6,7 +6,7 @@ type VerifyAnswer =
   | { match: false }
   | {
       envelopeId: string;
-      fileKind: "signed-document" | "certificate";
+      fileKind: "signed-document" | "certificate" | "signature-card";
       finishedAt: number | null;
       match: true;
       approverCount?: number;
@@ -20,6 +20,12 @@ const dateFormatter = new Intl.DateTimeFormat("en-US", {
   timeStyle: "short",
   timeZone: "UTC",
 });
+
+const FILE_KIND_WORDS = {
+  certificate: "audit certificate",
+  "signature-card": "signature card",
+  "signed-document": "signed document",
+} as const;
 
 const STATUS_WORDS = {
   completed: "completed",
@@ -90,7 +96,7 @@ export function VerifyForm() {
     <div className="space-y-6">
       <label className="block cursor-pointer rounded-[1.25rem] border-2 border-dashed border-(--border-strong) bg-(--surface) px-6 py-8 text-center transition hover:border-(--accent) hover:bg-(--accent-softer)">
         <span className="block text-[0.9375rem] font-bold text-(--fg)">
-          Choose a signed PDF or audit certificate
+          Choose a signed PDF, audit certificate or signature card
         </span>
         <span className="mt-1 block text-sm text-(--secondary)">
           The file stays on your device. Only its SHA-256 fingerprint is sent.
@@ -113,10 +119,8 @@ export function VerifyForm() {
           <div className="rounded-2xl bg-(--success-soft) px-5 py-4">
             <p className="font-bold text-(--success)">
               This file is unchanged. It is the{" "}
-              {answer.fileKind === "signed-document"
-                ? "signed document"
-                : "audit certificate"}{" "}
-              this site produced for &ldquo;{answer.title}&rdquo;.
+              {FILE_KIND_WORDS[answer.fileKind]} this site produced for &ldquo;
+              {answer.title}&rdquo;.
             </p>
             <p className="mt-2 text-sm text-(--secondary)">
               The envelope was {STATUS_WORDS[answer.status]}

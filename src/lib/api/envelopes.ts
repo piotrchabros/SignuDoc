@@ -13,16 +13,20 @@ import {
   emailSchema,
   envelopeTitleSchema,
   nameSchema,
+  optionalTrimmedString,
 } from "../schemas/common.ts";
 import {
   deadlineDaysSchema,
   reminderIntervalDaysSchema,
 } from "../schemas/envelope.ts";
 import { fieldTypeSchema } from "../schemas/field.ts";
+import { missingOrganizationNameMessage } from "../schemas/signer.ts";
 import {
   MAX_COPY_RECIPIENTS_PER_ENVELOPE,
   MAX_SIGNERS_CEILING,
+  SIGNER_LANGUAGES,
   signatureMeanings,
+  signerKinds,
 } from "../types/domain.ts";
 
 // Envelopes as the public API sees them: one shape, ApiEnvelope, returned by
@@ -81,7 +85,12 @@ export const apiSendOptionsSchema = z.object({
 const apiSignerSchema = z.object({
   accessCode: z.string().trim().min(4).max(64).optional(),
   email: emailSchema,
+  // A private person, or someone who signs for an organization, who then
+  // needs organizationName. Left out means a person.
+  kind: z.enum(signerKinds).optional(),
   name: nameSchema,
+  organizationName: optionalTrimmedString(160).optional(),
+  organizationRole: optionalTrimmedString(120).optional(),
   ref: refSchema,
   requireEmailCode: z.boolean().optional(),
   signatureMeaning: z.enum(signatureMeanings).optional(),
@@ -114,6 +123,10 @@ export const apiCreateEnvelopeSchema = z
     fields: z.array(apiFieldSchema).min(1).max(MAX_API_FIELDS),
     metadata: metadataSchema.optional(),
     send: apiSendOptionsSchema.optional(),
+    // Left out: on.
+    signatureCard: z.boolean().optional(),
+    // The language of what signers see and receive. Left out: English.
+    signerLanguage: z.enum(SIGNER_LANGUAGES).optional(),
     // The install's own limit, MAX_SIGNERS_PER_ENVELOPE, is checked when
     // the signers are saved, as in the web app.
     signers: z.array(apiSignerSchema).min(1).max(MAX_SIGNERS_CEILING),
@@ -132,6 +145,14 @@ export const apiCreateEnvelopeSchema = z
       }
 
       refs.add(signer.ref);
+
+      if (signer.kind === "representative" && !signer.organizationName) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: missingOrganizationNameMessage,
+          path: ["signers", index, "organizationName"],
+        });
+      }
     }
 
     for (const [index, field] of value.fields.entries()) {
@@ -212,7 +233,12 @@ export async function createEnvelopeForApi(
 ): Promise<ApiEnvelope> {
   const draft = await createDraftEnvelope(
     actor.userId,
-    { sourcePdf, title: input.title },
+    {
+      signatureCard: input.signatureCard,
+      signerLanguage: input.signerLanguage,
+      sourcePdf,
+      title: input.title,
+    },
     { database },
   );
   const envelopeId = draft.envelope.id;
@@ -235,7 +261,10 @@ export async function createEnvelopeForApi(
         signers: input.signers.map((signer, index) => ({
           accessCode: signer.accessCode,
           email: signer.email,
+          kind: signer.kind,
           name: signer.name,
+          organizationName: signer.organizationName,
+          organizationRole: signer.organizationRole,
           requireEmailCode: signer.requireEmailCode,
           signatureMeaning: signer.signatureMeaning,
           signingStep: signer.step,

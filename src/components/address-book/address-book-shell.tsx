@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { AddressBookContact } from "@/lib/address-book";
+import { type SignerKind, signerKinds } from "@/lib/types/domain";
 
 // Contacts: the people a sender saves to pick as signers later. Their own
 // they can change; a teammate's they only see, marked with who shared it.
@@ -29,9 +30,11 @@ type AddressBookShellProps = {
 type Scope = "all" | "mine";
 
 type ContactForm = {
-  company: string;
   email: string;
+  kind: SignerKind;
   name: string;
+  organizationName: string;
+  organizationRole: string;
   phone: string;
 };
 
@@ -55,7 +58,19 @@ const scopeLabels: Record<Scope, string> = {
   mine: "My contacts",
 };
 
-const emptyForm: ContactForm = { company: "", email: "", name: "", phone: "" };
+const kindLabels: Record<SignerKind, string> = {
+  person: "Private person",
+  representative: "Organization representative",
+};
+
+const emptyForm: ContactForm = {
+  email: "",
+  kind: "person",
+  name: "",
+  organizationName: "",
+  organizationRole: "",
+  phone: "",
+};
 
 export function AddressBookShell({
   contacts: initialContacts = [],
@@ -144,9 +159,11 @@ export function AddressBookShell({
 
   function openEdit(contact: AddressBookContact) {
     setForm({
-      company: contact.company ?? "",
       email: contact.email,
+      kind: contact.kind,
       name: contact.name,
+      organizationName: contact.organizationName ?? "",
+      organizationRole: contact.organizationRole ?? "",
       phone: contact.phone ?? "",
     });
     setFormError(null);
@@ -170,9 +187,13 @@ export function AddressBookShell({
           : "/api/address-book",
         {
           body: JSON.stringify({
-            company: form.company,
             email: form.email,
+            kind: form.kind,
             name: form.name,
+            organizationName:
+              form.kind === "representative" ? form.organizationName : null,
+            organizationRole:
+              form.kind === "representative" ? form.organizationRole : null,
             phone: form.phone,
           }),
           headers: { "content-type": "application/json" },
@@ -287,7 +308,7 @@ export function AddressBookShell({
               aria-label="Search contacts"
               className="min-w-0 flex-1 bg-transparent py-2 text-sm text-(--fg) outline-none placeholder:text-(--placeholder)"
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search by name, email or company..."
+              placeholder="Search by name, email or organization..."
               type="search"
               value={query}
             />
@@ -332,9 +353,18 @@ export function AddressBookShell({
                     <p className="truncate text-sm text-(--secondary)">
                       {contact.email}
                     </p>
-                    {contact.company || contact.phone ? (
+                    {contact.kind === "representative" ||
+                    contact.organizationName ||
+                    contact.phone ? (
                       <p className="truncate text-sm text-(--secondary)">
-                        {[contact.company, contact.phone]
+                        {[
+                          contact.kind === "representative"
+                            ? kindLabels.representative
+                            : null,
+                          contact.organizationName,
+                          contact.organizationRole,
+                          contact.phone,
+                        ]
                           .filter(Boolean)
                           .join(" · ")}
                       </p>
@@ -428,21 +458,60 @@ export function AddressBookShell({
                 type="email"
                 value={form.email}
               />
-              <FieldShell
-                autoComplete="off"
-                disabled={isSaving}
-                label="Company (optional)"
-                maxLength={120}
-                name="contact-company"
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    company: event.target.value,
-                  }))
-                }
-                readOnly={false}
-                value={form.company}
-              />
+              <div
+                aria-label="Kind of contact"
+                className="segmented self-start"
+                role="group"
+              >
+                {signerKinds.map((option) => (
+                  <button
+                    aria-pressed={form.kind === option}
+                    className="segmented-item"
+                    disabled={isSaving}
+                    key={option}
+                    onClick={() =>
+                      setForm((current) => ({ ...current, kind: option }))
+                    }
+                    type="button"
+                  >
+                    {kindLabels[option]}
+                  </button>
+                ))}
+              </div>
+              {form.kind === "representative" ? (
+                <>
+                  <FieldShell
+                    autoComplete="off"
+                    disabled={isSaving}
+                    label="Organization name"
+                    maxLength={120}
+                    name="contact-organization-name"
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        organizationName: event.target.value,
+                      }))
+                    }
+                    readOnly={false}
+                    value={form.organizationName}
+                  />
+                  <FieldShell
+                    autoComplete="off"
+                    disabled={isSaving}
+                    label="Role or position (optional)"
+                    maxLength={120}
+                    name="contact-organization-role"
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        organizationRole: event.target.value,
+                      }))
+                    }
+                    readOnly={false}
+                    value={form.organizationRole}
+                  />
+                </>
+              ) : null}
               <FieldShell
                 autoComplete="off"
                 disabled={isSaving}
@@ -474,7 +543,12 @@ export function AddressBookShell({
                   Cancel
                 </ShellButton>
                 <ShellButton
-                  disabled={!form.name.trim() || !form.email.trim()}
+                  disabled={
+                    !form.name.trim() ||
+                    !form.email.trim() ||
+                    (form.kind === "representative" &&
+                      !form.organizationName.trim())
+                  }
                   loading={isSaving}
                   type="submit"
                 >

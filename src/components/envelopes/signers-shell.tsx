@@ -14,6 +14,7 @@ import type { DraftSignerStepData } from "@/lib/envelopes";
 import {
   duplicateCopyRecipientEmailMessage,
   duplicateSignerEmailMessage,
+  missingOrganizationNameMessage,
   type ReplaceSignersResponse,
 } from "@/lib/schemas/signer";
 import { SIGNATURE_MEANING_DETAILS } from "@/lib/signature-meanings";
@@ -23,6 +24,7 @@ import {
   MAX_COPY_RECIPIENTS_PER_ENVELOPE,
   signatureMeanings,
   type SignatureMeaning,
+  type SignerKind,
 } from "@/lib/types/domain";
 import {
   RecipientSuggestions,
@@ -42,6 +44,18 @@ type SignersShellProps = {
 };
 
 type SignerField = "email" | "name";
+
+/** A signer's inputs that show an error once left. */
+type SignerTouchedField = SignerField | "organizationName";
+
+/** Who a signer signs as: themselves, or for an organization. */
+type SignerKindFields = {
+  kind: SignerKind;
+  /** The organization a representative signs for. */
+  organizationName: string;
+  /** Their role or position there; may stay empty. */
+  organizationRole: string;
+};
 
 type SignerChecks = {
   /** A new code typed by the sender. Empty means "no change". */
@@ -66,7 +80,8 @@ type ContactChoice = {
 };
 
 type ShellSigner = SignerChecks &
-  ContactChoice & {
+  ContactChoice &
+  SignerKindFields & {
     /** Set when this signer is one of the install's company signers. */
     companySignerId: string | null;
     email: string;
@@ -75,10 +90,11 @@ type ShellSigner = SignerChecks &
     /** An approver approves or rejects, with no fields of their own. */
     role: "approver" | "signer";
     signerId?: string;
-    touched: Record<SignerField, boolean>;
+    touched: Record<SignerTouchedField, boolean>;
     /**
      * Signs at the same time as the signer above, in the same step of the
-     * signing order. Ignored for the first signer, and in Part 11 mode.
+     * signing order. Ignored for the first signer, in Part 11 mode, and
+     * while the signing order is off.
      */
     withPrevious: boolean;
   };
@@ -87,6 +103,7 @@ type SignerErrors = {
   accessCode?: string;
   email?: string;
   name?: string;
+  organizationName?: string;
 };
 
 /** Someone who gets the finished document without signing it. */
@@ -100,6 +117,8 @@ type ShellCopyRecipient = ContactChoice & {
 
 type InitialModel = {
   copyRecipients: ShellCopyRecipient[];
+  /** The draft already has more than one step of the signing order. */
+  orderEnabled: boolean;
   showAllErrors: boolean;
   signers: ShellSigner[];
 };
@@ -107,7 +126,7 @@ type InitialModel = {
 function createSigner(
   localId: string,
   overrides?: Partial<Omit<ShellSigner, "localId" | "touched">> & {
-    touched?: Partial<Record<SignerField, boolean>>;
+    touched?: Partial<Record<SignerTouchedField, boolean>>;
   },
 ): ShellSigner {
   return {
@@ -116,7 +135,10 @@ function createSigner(
     contactEmail: null,
     email: overrides?.email ?? "",
     hasAccessCode: overrides?.hasAccessCode ?? false,
+    kind: overrides?.kind ?? "person",
     localId,
+    organizationName: overrides?.organizationName ?? "",
+    organizationRole: overrides?.organizationRole ?? "",
     removeAccessCode: false,
     requireEmailCode: overrides?.requireEmailCode ?? false,
     saveToContacts: false,
@@ -128,12 +150,30 @@ function createSigner(
     touched: {
       email: overrides?.touched?.email ?? false,
       name: overrides?.touched?.name ?? false,
+      organizationName: overrides?.touched?.organizationName ?? false,
     },
     // A company signer always has a step of their own, at the end.
     withPrevious: overrides?.companySignerId
       ? false
       : (overrides?.withPrevious ?? false),
   };
+}
+
+/**
+ * A company signer signs for the organization named in settings, with
+ * their job title as the role; with no organization name, as a person.
+ */
+function companySignerKindFields(
+  organizationName: string | null,
+  jobTitle: string | null,
+): SignerKindFields {
+  return organizationName
+    ? {
+        kind: "representative",
+        organizationName,
+        organizationRole: jobTitle ?? "",
+      }
+    : { kind: "person", organizationName: "", organizationRole: "" };
 }
 
 function wantsSaveToContacts(
@@ -173,7 +213,10 @@ function canOfferSaveToContacts(
 }
 
 async function saveContacts(
-  entries: readonly { email: string; name: string }[],
+  entries: readonly ({
+    email: string;
+    name: string;
+  } & Partial<SignerKindFields>)[],
 ) {
   // Best effort: a contact that already exists (409) or a failure never
   // stops the sender from moving on.
@@ -183,6 +226,9 @@ async function saveContacts(
         body: JSON.stringify({
           email: entry.email.trim(),
           name: entry.name.trim(),
+          ...(entry.kind
+            ? kindFieldsForRequest(entry as SignerKindFields)
+            : {}),
         }),
         headers: { "content-type": "application/json" },
         method: "POST",
@@ -191,16 +237,35 @@ async function saveContacts(
   );
 }
 
+/** The kind fields as the API takes them, trimmed, null when unused. */
+function kindFieldsForRequest(fields: SignerKindFields) {
+  const representative = fields.kind === "representative";
+
+  return {
+    kind: fields.kind,
+    organizationName: representative ? fields.organizationName.trim() : null,
+    organizationRole: representative
+      ? fields.organizationRole.trim() || null
+      : null,
+  };
+}
+
 /**
  * Each signer's step of the signing order, from the list and its "at the
- * same time as the signer above" choices. In Part 11 mode every signer has
- * a step of their own.
+ * same time as the signer above" choices. With the signing order off
+ * everyone is in step 1; in Part 11 mode every signer has a step of their
+ * own.
  */
 function computeSigningSteps(
   signers: readonly Pick<ShellSigner, "withPrevious">[],
   part11Mode: boolean,
+  orderEnabled: boolean,
 ): number[] {
   const steps: number[] = [];
+
+  if (!part11Mode && !orderEnabled) {
+    return signers.map(() => 1);
+  }
 
   for (const [index, signer] of signers.entries()) {
     const previous = steps[index - 1];
@@ -259,6 +324,21 @@ function buildInitialModel(record?: DraftSignerStepData): InitialModel {
       companySignerId: signer.companySignerId,
       email: signer.email,
       hasAccessCode: signer.hasAccessCode,
+      // A company signer follows the current settings and job title.
+      ...(signer.companySignerId
+        ? companySignerKindFields(
+            record?.organizationName ?? null,
+            record?.companySigners.find(
+              (option) => option.id === signer.companySignerId,
+            )?.jobTitle ??
+              signer.organizationRole ??
+              null,
+          )
+        : {
+            kind: signer.kind ?? "person",
+            organizationName: signer.organizationName ?? "",
+            organizationRole: signer.organizationRole ?? "",
+          }),
       name: signer.name,
       requireEmailCode: signer.requireEmailCode,
       role: signer.role,
@@ -279,6 +359,7 @@ function buildInitialModel(record?: DraftSignerStepData): InitialModel {
       saveToContacts: false,
       touched: { email: true, name: true },
     })),
+    orderEnabled: new Set(sorted.map((signer) => signer.step)).size > 1,
     showAllErrors: false,
     // The sender's own recipient comes first, so a draft that has only
     // company signers gets a blank signer ahead of them.
@@ -371,6 +452,14 @@ function buildSignerErrors(signers: readonly ShellSigner[]) {
       signerErrors.accessCode = "Use 4 to 64 characters";
     }
 
+    if (
+      signer.kind === "representative" &&
+      !signer.companySignerId &&
+      signer.organizationName.trim().length === 0
+    ) {
+      signerErrors.organizationName = missingOrganizationNameMessage;
+    }
+
     errorsBySignerId[signer.localId] = signerErrors;
   }
 
@@ -378,7 +467,9 @@ function buildSignerErrors(signers: readonly ShellSigner[]) {
 }
 
 function hasSignerErrors(errors: SignerErrors) {
-  return Boolean(errors.name || errors.email || errors.accessCode);
+  return Boolean(
+    errors.name || errors.email || errors.accessCode || errors.organizationName,
+  );
 }
 
 function reorderSigners(
@@ -397,8 +488,9 @@ function buildSignerRequest(
   signers: readonly ShellSigner[],
   copyRecipients: readonly ShellCopyRecipient[],
   part11Mode: boolean,
+  orderEnabled: boolean,
 ) {
-  const steps = computeSigningSteps(signers, part11Mode);
+  const steps = computeSigningSteps(signers, part11Mode, orderEnabled);
 
   return {
     copyRecipients: copyRecipients.map((recipient) => ({
@@ -417,6 +509,7 @@ function buildSignerRequest(
       companySignerId: signer.companySignerId,
       email: signer.email,
       id: signer.signerId,
+      ...kindFieldsForRequest(signer),
       name: signer.name,
       requireEmailCode: signer.requireEmailCode,
       // Part 11 mode has no approvers (envelopes.ts).
@@ -564,6 +657,7 @@ function SignerCard({
   onChecksChange,
   onCompanySignerChange,
   onContactChoice,
+  onKindChange,
   onMove,
   onPick,
   onRemove,
@@ -571,6 +665,8 @@ function SignerCard({
   onTogetherChange,
   accessCodeError,
   companySigners,
+  orderEnabled,
+  organizationNameError,
   part11Mode = false,
   previousStepLabel,
   showStep,
@@ -582,7 +678,11 @@ function SignerCard({
   companySigners: readonly CompanySignerOption[];
   onCompanySignerChange: (companySigner: CompanySignerOption) => void;
   onContactChoice: (saveToContacts: boolean) => void;
+  onKindChange: (patch: Partial<SignerKindFields>) => void;
   onPick: (suggestion: ContactSuggestion) => void;
+  /** The signing order is on, or Part 11 mode needs it. */
+  orderEnabled: boolean;
+  organizationNameError?: string;
   part11Mode?: boolean;
   /** Who signs in the step before this signer's, as "Signer 2". */
   previousStepLabel: string | null;
@@ -603,7 +703,7 @@ function SignerCard({
   index: number;
   nameError?: string;
   onChange: (field: SignerField, value: string) => void;
-  onBlur: (field: SignerField) => void;
+  onBlur: (field: SignerTouchedField) => void;
   onMove: (direction: "earlier" | "later") => void;
   onRemove: () => void;
   signer: ShellSigner;
@@ -632,7 +732,9 @@ function SignerCard({
   const finishes = previous.includes(" and ") ? "finish" : "finishes";
   let routeLabel: string;
 
-  if (step === 1) {
+  if (!orderEnabled) {
+    routeLabel = "Receives the invitation when you send.";
+  } else if (step === 1) {
     routeLabel =
       stepSize > 1
         ? "Receives the invitation immediately after send, and signs at the same time as the others in step 1."
@@ -724,7 +826,7 @@ function SignerCard({
                 </select>
               </label>
             ) : null}
-            {index > 0 && !part11Mode && !isCompanySigner ? (
+            {index > 0 && orderEnabled && !part11Mode && !isCompanySigner ? (
               <label className="flex items-center gap-2 text-[0.8125rem] font-semibold text-(--secondary)">
                 <input
                   checked={signer.withPrevious}
@@ -828,6 +930,107 @@ function SignerCard({
             </span>
           </label>
         </div>
+
+        {isCompanySigner ? (
+          <p className="text-[0.8125rem] leading-5 text-(--secondary)">
+            {signer.kind === "representative" ? (
+              <>
+                Signs as a representative of{" "}
+                <span className="font-semibold text-(--fg)">
+                  {signer.organizationName}
+                </span>
+                {signer.organizationRole ? `, ${signer.organizationRole}` : ""}.
+              </>
+            ) : (
+              <>
+                Signs as a private person. Set the organization name in Settings
+                to have company signers sign for it.
+              </>
+            )}
+          </p>
+        ) : (
+          <div className="grid gap-3">
+            <div
+              aria-label={`Signer ${order} kind`}
+              className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-(--fg)"
+              role="radiogroup"
+            >
+              {(
+                [
+                  { label: "Private person", value: "person" },
+                  {
+                    label: "Organization representative",
+                    value: "representative",
+                  },
+                ] as const
+              ).map((choice) => (
+                <label className="flex items-center gap-2" key={choice.value}>
+                  <input
+                    checked={signer.kind === choice.value}
+                    className="size-4.5 shrink-0 cursor-pointer accent-(--accent)"
+                    disabled={disabled}
+                    name={`signer-${signer.localId}-kind`}
+                    onChange={() => onKindChange({ kind: choice.value })}
+                    type="radio"
+                    value={choice.value}
+                  />
+                  <span>{choice.label}</span>
+                </label>
+              ))}
+            </div>
+            {signer.kind === "representative" ? (
+              <div className="grid gap-x-4 gap-y-1 md:grid-cols-2">
+                <label className="grid auto-rows-min gap-1.5">
+                  <span className="text-[0.8125rem] font-semibold text-(--secondary)">
+                    Organization name
+                  </span>
+                  <input
+                    aria-invalid={organizationNameError ? true : undefined}
+                    aria-label={`Signer ${order} organization name`}
+                    aria-required="true"
+                    className="field-input"
+                    disabled={disabled}
+                    maxLength={160}
+                    onBlur={() => onBlur("organizationName")}
+                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                      onKindChange({ organizationName: event.target.value })
+                    }
+                    placeholder="Acme Ltd"
+                    type="text"
+                    value={signer.organizationName}
+                  />
+                  <span
+                    aria-live="polite"
+                    className={`min-h-4 text-xs font-semibold text-(--danger) ${
+                      organizationNameError ? "" : "invisible"
+                    }`}
+                    role={organizationNameError ? "alert" : undefined}
+                  >
+                    {organizationNameError ?? " "}
+                  </span>
+                </label>
+                <label className="grid auto-rows-min gap-1.5">
+                  <span className="text-[0.8125rem] font-semibold text-(--secondary)">
+                    Role or position{" "}
+                    <span className="font-normal">(optional)</span>
+                  </span>
+                  <input
+                    aria-label={`Signer ${order} position`}
+                    className="field-input"
+                    disabled={disabled}
+                    maxLength={120}
+                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                      onKindChange({ organizationRole: event.target.value })
+                    }
+                    placeholder="Managing director"
+                    type="text"
+                    value={signer.organizationRole}
+                  />
+                </label>
+              </div>
+            ) : null}
+          </div>
+        )}
 
         {canOfferSaveToContacts(signer) ? (
           <SaveToContactsCheckbox
@@ -1077,6 +1280,7 @@ export function SignersShell({
   const [showAllErrors, setShowAllErrors] = useState(
     initialModel.showAllErrors,
   );
+  const [orderChoice, setOrderChoice] = useState(initialModel.orderEnabled);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const nextSignerNumberRef = useRef(initialModel.signers.length + 1);
@@ -1088,13 +1292,16 @@ export function SignersShell({
   );
   const maxSigners = record?.maxSigners ?? DEFAULT_MAX_SIGNERS_PER_ENVELOPE;
   const part11Mode = record?.part11Mode ?? false;
+  // Part 11 signs one signer after another, so its order is always on.
+  const orderEnabled = part11Mode || orderChoice;
+  const organizationName = record?.organizationName ?? null;
   const canAddSigner = signers.length < maxSigners;
   const companySigners = record?.companySigners ?? [];
   const canAddCompanySigner =
     companySigners.length > 0 &&
     signers.length < maxSigners &&
     signers.every((signer) => !signer.companySignerId);
-  const signingSteps = computeSigningSteps(signers, part11Mode);
+  const signingSteps = computeSigningSteps(signers, part11Mode, orderEnabled);
   const hasSharedStep = new Set(signingSteps).size < signingSteps.length;
 
   /** "Signer 2", or "Signers 2 and 3", for the signers of one step. */
@@ -1174,7 +1381,35 @@ export function SignersShell({
     );
   }
 
-  function handleSignerBlur(signerLocalId: string, field: SignerField) {
+  function handleOrderChange(enabled: boolean) {
+    if (part11Mode) {
+      return;
+    }
+
+    clearSubmitError();
+    setOrderChoice(enabled);
+
+    // Turning it on gives each signer their own step, in list order.
+    if (enabled) {
+      setSigners((currentSigners) =>
+        currentSigners.map((signer) => ({ ...signer, withPrevious: false })),
+      );
+    }
+  }
+
+  function handleSignerKindChange(
+    signerLocalId: string,
+    patch: Partial<SignerKindFields>,
+  ) {
+    clearSubmitError();
+    setSigners((currentSigners) =>
+      currentSigners.map((signer) =>
+        signer.localId === signerLocalId ? { ...signer, ...patch } : signer,
+      ),
+    );
+  }
+
+  function handleSignerBlur(signerLocalId: string, field: SignerTouchedField) {
     setSigners((currentSigners) =>
       currentSigners.map((signer) =>
         signer.localId === signerLocalId
@@ -1276,9 +1511,12 @@ export function SignersShell({
               ...signer,
               contactEmail: suggestion.email.toLowerCase(),
               email: suggestion.email,
+              kind: suggestion.kind,
               name: suggestion.name,
+              organizationName: suggestion.organizationName ?? "",
+              organizationRole: suggestion.organizationRole ?? "",
               saveToContacts: false,
-              touched: { email: true, name: true },
+              touched: { ...signer.touched, email: true, name: true },
             }
           : signer,
       ),
@@ -1311,6 +1549,10 @@ export function SignersShell({
               companySignerId: companySigner.id,
               email: companySigner.email,
               name: companySigner.name,
+              ...companySignerKindFields(
+                organizationName,
+                companySigner.jobTitle,
+              ),
             }
           : signer,
       ),
@@ -1357,6 +1599,7 @@ export function SignersShell({
         companySignerId: defaultSigner.id,
         email: defaultSigner.email,
         name: defaultSigner.name,
+        ...companySignerKindFields(organizationName, defaultSigner.jobTitle),
         touched: { email: true, name: true },
       }),
     ]);
@@ -1407,7 +1650,7 @@ export function SignersShell({
     try {
       const response = await fetch(`/api/envelopes/${envelopeId}/signers`, {
         body: JSON.stringify(
-          buildSignerRequest(signers, copyRecipients, part11Mode),
+          buildSignerRequest(signers, copyRecipients, part11Mode, orderEnabled),
         ),
         headers: {
           "content-type": "application/json",
@@ -1472,14 +1715,57 @@ export function SignersShell({
         <div className="space-y-5">
           <div className="space-y-1">
             <h2 className="text-lg font-extrabold text-(--fg)">
-              Signers will receive the document in this order.
+              {orderEnabled
+                ? "Signers will receive the document in this order."
+                : "Who signs this document"}
             </h2>
             <p className="text-sm leading-6 text-(--secondary)">
-              Up to {maxSigners} signers per document.{" "}
-              {part11Mode
-                ? "In Part 11 mode each signer signs after the one before."
-                : "Signers who sign at the same time are invited together, and the next signer is invited once they have all signed."}
+              Up to {maxSigners} signers per document.
+              {orderEnabled
+                ? part11Mode
+                  ? " In Part 11 mode each signer signs after the one before."
+                  : " Signers who sign at the same time are invited together, and the next signer is invited once they have all signed."
+                : ""}
             </p>
+          </div>
+
+          <div className="well grid gap-2 p-4 sm:p-5">
+            <label className="flex items-center gap-3 text-sm font-bold text-(--fg)">
+              <button
+                aria-checked={orderEnabled}
+                aria-label="Set signing order"
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                  orderEnabled ? "bg-(--accent)" : "bg-(--border-strong)"
+                }`}
+                disabled={part11Mode || isSubmitting}
+                onClick={() => handleOrderChange(!orderEnabled)}
+                role="switch"
+                type="button"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block size-5 rounded-full bg-white shadow transition ${
+                    orderEnabled ? "translate-x-5.5" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+              <span aria-hidden="true">Set signing order</span>
+            </label>
+            <p className="text-[0.8125rem] leading-5 text-(--secondary)">
+              {part11Mode
+                ? "Part 11 envelopes are signed one signer after another."
+                : orderEnabled
+                  ? "Each signer is invited once the signers before them have signed."
+                  : "Everyone receives the invitation when you send."}
+            </p>
+            {record?.signingProviderName &&
+            !part11Mode &&
+            (!orderEnabled || hasSharedStep) ? (
+              <p className="text-[0.8125rem] leading-5 text-(--secondary)">
+                Advanced and qualified signatures need each signer in their own
+                step; turn on the signing order to use them.
+              </p>
+            ) : null}
           </div>
 
           {submissionError ? (
@@ -1524,6 +1810,15 @@ export function SignersShell({
                   }
                   onContactChoice={(save) =>
                     handleSignerContactChoice(signer.localId, save)
+                  }
+                  onKindChange={(patch) =>
+                    handleSignerKindChange(signer.localId, patch)
+                  }
+                  orderEnabled={orderEnabled}
+                  organizationNameError={
+                    showAllErrors || signer.touched.organizationName
+                      ? signerErrors.organizationName
+                      : undefined
                   }
                   onPick={(suggestion) =>
                     handleSignerPick(signer.localId, suggestion)

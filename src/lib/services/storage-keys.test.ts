@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   buildEnvelopeOriginalPdfKey,
+  buildEnvelopeSignatureCardKey,
   buildEnvelopeThumbnailKey,
   buildTemplatePdfKey,
   isPendingUploadKey,
@@ -99,5 +100,12 @@ test("anything else is not a pending upload", () => {
   assert.equal(
     isPendingUploadKey(`uploads/user_2/${pendingId}.pdf`, "user_1"),
     false,
+  );
+});
+
+test("a separate signature card sits in the envelope's folder", () => {
+  assert.equal(
+    buildEnvelopeSignatureCardKey({ envelopeId, userId: "sender" }),
+    `users/sender/envelopes/${envelopeId}/signature-card.pdf`,
   );
 });

@@ -157,3 +157,45 @@ test("without the site's address there is nowhere to fetch a logo from", () => {
 
   assert.doesNotMatch(result.htmlBody, /<img/);
 });
+
+test("the footer wording follows the language, given as options or after the environment", () => {
+  const withLinks: Branding = {
+    ...neutral,
+    contactUrl: "/contact",
+    supportAddress: "help@acme.com",
+    termsUrl: "/terms",
+  };
+  const inThirdPlace = withUserEmailLegalFooter(
+    body,
+    { ...neutral, supportAddress: "help@acme.com" },
+    { language: "pl" },
+  );
+  const afterEnv = withUserEmailLegalFooter(body, withLinks, env, {
+    language: "pl",
+  });
+
+  assert.ok(
+    inThirdPlace.textBody.includes(
+      "Pytania? Prosimy o kontakt: help@acme.com.",
+    ),
+  );
+  assert.ok(
+    afterEnv.textBody.includes("Regulamin:\nhttps://sign.acme.com/terms"),
+  );
+  assert.ok(afterEnv.textBody.includes("Kontakt:"));
+  assert.ok(
+    afterEnv.textBody.includes("Pytania? Prosimy o kontakt: help@acme.com."),
+  );
+  assert.ok(
+    afterEnv.textBody.includes(
+      "Wiadomość wysłana przez Acme Corp za pomocą SignuDoc.",
+    ),
+  );
+  assert.ok(afterEnv.htmlBody.includes(">Regulamin</a>"));
+  assert.equal(
+    withUserEmailLegalFooter(body, withLinks, env).textBody.includes(
+      "Terms of Service:",
+    ),
+    true,
+  );
+});

@@ -64,6 +64,8 @@ export async function POST(request: Request) {
     const result = await createDraftEnvelope(
       session.user.id,
       {
+        signatureCard: draftRequest.options.signatureCard,
+        signerLanguage: draftRequest.options.signerLanguage,
         sourcePdf: { body, contentType: "application/pdf", filename },
         title: draftRequest.title,
       },

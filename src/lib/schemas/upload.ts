@@ -5,6 +5,7 @@ import {
   sourceDocumentFormats,
   sourceFileOrigins,
 } from "../types/domain.ts";
+import { SIGNER_LANGUAGES } from "../types/domain.ts";
 import { envelopeTitleSchema } from "./common.ts";
 
 /**
@@ -36,4 +37,6 @@ export const createEnvelopeFromFilesSchema = z.object({
     )
     .min(1)
     .max(MAX_SOURCE_FILES_PER_ENVELOPE),
+  signerLanguage: z.enum(SIGNER_LANGUAGES).optional(),
+  signatureCard: z.boolean().optional(),
 });

@@ -68,8 +68,10 @@ export async function GET(request: Request) {
   }
 }
 
-// Saves a contact: { name, email, company?, phone? }. One with an email
-// address the sender already saved is refused with a 409 that carries it.
+// Saves a contact: { name, email, kind?, organizationName?,
+// organizationRole?, phone? }, where company still works for
+// organizationName. One with an email address the sender already saved is
+// refused with a 409 that carries it.
 export async function POST(request: Request) {
   const sessionResult = await requireVerifiedSenderSession(request);
 

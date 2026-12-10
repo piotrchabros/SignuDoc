@@ -147,12 +147,27 @@ export function endDocumentPanGesture(input: {
   return true;
 }
 
+export type DocumentZoomLabels = {
+  fit: string;
+  zoomIn: string;
+  zoomOut: string;
+};
+
+const defaultDocumentZoomLabels: DocumentZoomLabels = {
+  fit: "Fit",
+  zoomIn: "Zoom in",
+  zoomOut: "Zoom out",
+};
+
 export function DocumentZoomControls({
+  labels = defaultDocumentZoomLabels,
   onDecrease,
   onIncrease,
   onReset,
   zoomLevel,
 }: {
+  /** The buttons' text, for a page shown in another language. */
+  labels?: DocumentZoomLabels;
   onDecrease: () => void;
   onIncrease: () => void;
   onReset: () => void;
@@ -163,7 +178,7 @@ export function DocumentZoomControls({
   return (
     <div className="inline-flex min-h-11 items-center gap-0.5 rounded-xl bg-(--surface) p-1">
       <button
-        aria-label="Zoom out"
+        aria-label={labels.zoomOut}
         className="inline-flex size-9 items-center justify-center rounded-[0.5625rem] text-lg leading-none text-(--fg) transition hover:bg-white disabled:text-(--placeholder) disabled:hover:bg-transparent"
         disabled={zoomLevel <= MIN_DOCUMENT_ZOOM_LEVEL}
         onClick={onDecrease}
@@ -175,7 +190,7 @@ export function DocumentZoomControls({
         {zoomPercentage}%
       </div>
       <button
-        aria-label="Zoom in"
+        aria-label={labels.zoomIn}
         className="inline-flex size-9 items-center justify-center rounded-[0.5625rem] text-lg leading-none text-(--fg) transition hover:bg-white disabled:text-(--placeholder) disabled:hover:bg-transparent"
         disabled={zoomLevel >= MAX_DOCUMENT_ZOOM_LEVEL}
         onClick={onIncrease}
@@ -188,7 +203,7 @@ export function DocumentZoomControls({
         onClick={onReset}
         type="button"
       >
-        Fit
+        {labels.fit}
       </button>
     </div>
   );

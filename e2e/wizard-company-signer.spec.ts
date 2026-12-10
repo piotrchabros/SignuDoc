@@ -57,7 +57,7 @@ test("the default company signer is added last, and the sender can switch or rem
     ] as const) {
       await form.getByLabel("Name").fill(signer.name);
       await form.getByLabel("Email").fill(signer.email);
-      await form.getByLabel("Job title").fill(signer.jobTitle);
+      await form.getByLabel("Role or position").fill(signer.jobTitle);
       await form.getByLabel("Make default").setChecked(isDefault);
       await form.getByRole("button", { name: "Add company signer" }).click();
       await expect(
@@ -91,6 +91,18 @@ test("the default company signer is added last, and the sender can switch or rem
     await expect(page.getByLabel("Signer 2 name")).toHaveValue(ROBIN.name);
     await expect(page.getByLabel("Signer 2 email")).toHaveValue(ROBIN.email);
     await expect(page.getByLabel("Signer 3 name")).toHaveCount(0);
+    // Last in the list, but with no signing order they are invited with
+    // everyone else.
+    await expect(
+      page.getByRole("switch", { name: "Set signing order" }),
+    ).toHaveAttribute("aria-checked", "false");
+    // A company signer signs for the organization, with their job title.
+    await expect(
+      page.getByText(
+        new RegExp(`Signs as a representative of .+, ${ROBIN.jobTitle}\\.`),
+      ),
+    ).toBeVisible();
+    await expect(page.getByLabel("Signer 2 kind")).toHaveCount(0);
     await expect(page.getByText("Company signer", { exact: true })).toHaveCount(
       1,
     );

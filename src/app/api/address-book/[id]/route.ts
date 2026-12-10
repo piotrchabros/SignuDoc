@@ -29,7 +29,9 @@ const noStore = { "cache-control": "private, no-store" };
 /** A name, an email address, a company and a phone number: nothing more. */
 const MAX_BODY_BYTES = 16 * 1024;
 
-// Changes a contact: { name, email, company?, phone? }.
+// Changes a contact: { name, email, kind?, organizationName?,
+// organizationRole?, phone? }, where company still works for
+// organizationName.
 export async function PATCH(
   request: Request,
   context: AddressBookContactRouteContext,

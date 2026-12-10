@@ -4,6 +4,7 @@ import {
   MAX_SIGNERS_CEILING,
   recipientRoles,
   signatureMeanings,
+  signerKinds,
 } from "../types/domain.ts";
 import {
   emailSchema,
@@ -11,6 +12,7 @@ import {
   idSchema,
   nameSchema,
   nonEmptyStringSchema,
+  optionalTrimmedString,
 } from "./common.ts";
 import { duplicateSignerEmailMessage } from "./signer.ts";
 
@@ -92,6 +94,9 @@ export const useTemplateSchema = z.object({
         // asks for it later; the API can give it here, so the draft can be
         // sent at once.
         signatureMeaning: z.enum(signatureMeanings).optional(),
+        kind: z.enum(signerKinds).optional(),
+        organizationName: optionalTrimmedString(160).nullable().optional(),
+        organizationRole: optionalTrimmedString(120).nullable().optional(),
       }),
     )
     .min(1)

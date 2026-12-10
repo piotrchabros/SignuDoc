@@ -17,7 +17,9 @@ import type { TeamActor } from "./teams.ts";
 // install-wide, and only an administrator adds, changes or deletes one, each
 // change recorded in the install's audit trail in the same transaction. At
 // most one is the default, which the web upload flow adds as the last signer
-// of a new draft.
+// of a new draft. A company signer is added to an envelope as a representative
+// of the organization named in settings, with its jobTitle as the role; when
+// no organization name is set, it is added as a private person.
 
 export const MAX_COMPANY_SIGNER_NAME_LENGTH = 120;
 export const MAX_COMPANY_SIGNER_JOB_TITLE_LENGTH = 120;

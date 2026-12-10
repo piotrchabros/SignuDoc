@@ -5,6 +5,7 @@ import {
   MAX_SIGNERS_CEILING,
   recipientRoles,
   signatureMeanings,
+  signerKinds,
   signerStatuses,
 } from "../types/domain.ts";
 import {
@@ -29,7 +30,10 @@ export const copyRecipientSchema = z.object({
   email: emailSchema,
 });
 
-export const draftSignerSchema = z.object({
+export const missingOrganizationNameMessage =
+  "Enter the organization this person represents.";
+
+const draftSignerBaseSchema = z.object({
   id: idSchema.optional(),
   envelopeId: idSchema.optional(),
   name: nameSchema,
@@ -58,7 +62,24 @@ export const draftSignerSchema = z.object({
   // The company signer this signer was added from, whose saved name and
   // email are used in place of the ones sent. Null or left out: none.
   companySignerId: idSchema.nullable().optional(),
+  // A private person, or someone who signs for an organization. Left out
+  // means a person.
+  kind: z.enum(signerKinds).optional(),
+  organizationName: optionalTrimmedString(160).nullable().optional(),
+  organizationRole: optionalTrimmedString(120).nullable().optional(),
 });
+
+export const draftSignerSchema = draftSignerBaseSchema.superRefine(
+  (signer, ctx) => {
+    if (signer.kind === "representative" && !signer.organizationName) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: missingOrganizationNameMessage,
+        path: ["organizationName"],
+      });
+    }
+  },
+);
 
 export const signerListSchema = z
   .array(draftSignerSchema)
@@ -140,6 +161,9 @@ export const replaceSignersResponseSchema = z.object({
       email: emailSchema,
       id: idSchema,
       hasAccessCode: z.boolean(),
+      kind: z.enum(signerKinds).optional(),
+      organizationName: z.string().nullable().optional(),
+      organizationRole: z.string().nullable().optional(),
       name: nameSchema,
       requireEmailCode: z.boolean(),
       role: recipientRoleSchema,
@@ -151,7 +175,7 @@ export const replaceSignersResponseSchema = z.object({
   updatedAt: unixTimestampSchema,
 });
 
-export const signerRecordSchema = draftSignerSchema.extend({
+export const signerRecordSchema = draftSignerBaseSchema.extend({
   status: signerStatusSchema,
   signingTokenExpiresAt: unixTimestampSchema.nullable().optional(),
   signingTokenHash: z.string().trim().length(64).nullable().optional(),

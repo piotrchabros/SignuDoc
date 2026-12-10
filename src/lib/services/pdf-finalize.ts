@@ -16,6 +16,7 @@ import { isCapturedMessageId } from "./captured-email.ts";
 import { canonicalJson } from "../utils/canonical-json.ts";
 import { normalizedRectToPdfRect } from "../utils/pdf-coords.ts";
 import { embedTextFaces, type TextFace } from "./pdf-fonts.ts";
+import { getEmbeddedPng } from "./pdf-images.ts";
 import {
   drawOnDisplayedPage,
   fieldOnDisplayedPage,
@@ -32,7 +33,14 @@ import {
   type SealPurpose,
 } from "./seal-identity.ts";
 import {
+  appendSignatureCardPages,
+  renderSignatureCardPdf,
+  signatureCardFontText,
+  type SignatureCardData,
+} from "./signature-card.ts";
+import {
   buildEnvelopeCertificateKey,
+  buildEnvelopeSignatureCardKey,
   buildEnvelopeSignedPdfKey,
 } from "./storage-keys.ts";
 import {
@@ -562,26 +570,6 @@ function buildCompletedAuditEvent(
   };
 }
 
-async function getEmbeddedPng(
-  imageKey: string,
-  imageCache: Map<string, PDFImage>,
-  pdfDocument: PDFDocument,
-  storageService: StorageService,
-): Promise<PDFImage> {
-  const cachedImage = imageCache.get(imageKey);
-
-  if (cachedImage) {
-    return cachedImage;
-  }
-
-  const imageObject = await storageService.getObject(imageKey);
-  const embeddedImage = await pdfDocument.embedPng(imageObject.body);
-
-  imageCache.set(imageKey, embeddedImage);
-
-  return embeddedImage;
-}
-
 function stripCompletedAuditEvents(
   auditEvents: readonly AuditEventRecord[],
 ): AuditEventRecord[] {
@@ -1109,6 +1097,18 @@ function buildAuditLines(input: {
       : `${step}. ${signer.name} <${signer.email}>${roleLabel} | ${actionLabel}`;
 
     pushParagraph(signerLabel, input.fonts.regular, bodyFontSize);
+
+    if (signer.kind === "representative" && signer.organizationName) {
+      const representing = signer.organizationRole
+        ? `${signer.organizationName} — ${signer.organizationRole}`
+        : signer.organizationName;
+
+      pushParagraph(
+        `   Representing: ${representing}`,
+        input.fonts.regular,
+        bodyFontSize,
+      );
+    }
 
     for (const detail of describeSignerEvidence(
       signer,
@@ -1751,6 +1751,8 @@ export async function renderFinalizedEnvelopePdf(
     includeAuditTrail?: boolean;
     /** The envelope's stored page sizes, which fields were placed against. */
     pages: readonly StoredPageSize[];
+    /** Appended as the last pages, after the audit trail, before sealing. */
+    signatureCard?: SignatureCardData | null;
     signers: SignerRecord[];
     sourcePdfKey: string;
   },
@@ -1788,7 +1790,9 @@ export async function renderFinalizedEnvelopePdf(
     }
   }
   // The signed document embeds glyphs for the stamped values only. The
-  // certificate's wording is added when the audit trail is appended to it.
+  // certificate's wording is added when the audit trail is appended to it,
+  // and the card's when the signature card is.
+  const signatureCard = input.signatureCard ?? null;
   const faces = await embedTextFaces(
     pdfDocument,
     [
@@ -1802,15 +1806,22 @@ export async function renderFinalizedEnvelopePdf(
             input.copyRecipients ?? [],
           ]
         : [],
+      signatureCard ? signatureCardFontText(signatureCard) : [],
     ],
     {
-      bold: Boolean(input.includeAuditTrail),
+      bold: Boolean(input.includeAuditTrail) || Boolean(signatureCard),
       certificate: Boolean(input.includeAuditTrail),
-      signature: stampedFields.some(
-        (field) =>
-          (field.type === "signature" || field.type === "initials") &&
-          field.inputMethod !== "drawn",
-      ),
+      signature:
+        stampedFields.some(
+          (field) =>
+            (field.type === "signature" || field.type === "initials") &&
+            field.inputMethod !== "drawn",
+        ) ||
+        Boolean(
+          signatureCard?.signers.some(
+            (signer) => signer.signature?.kind === "typed",
+          ),
+        ),
     },
   );
   const imageCache = new Map<string, PDFImage>();
@@ -1875,6 +1886,14 @@ export async function renderFinalizedEnvelopePdf(
     });
   }
 
+  if (signatureCard) {
+    await appendSignatureCardPages(pdfDocument, signatureCard, {
+      faces,
+      imageCache,
+      storageService,
+    });
+  }
+
   return seal(pdfDocument, "signed-document");
 }
 
@@ -1885,6 +1904,12 @@ export async function finalizeEnvelope(
     envelope: EnvelopeRecord;
     fields: FieldRecord[];
     pages: readonly StoredPageSize[];
+    /**
+     * The signature card, its completedAt set here to the finalize time.
+     * Appended to the signed PDF, or, for a provider-signed revision that
+     * must stay byte for byte as signed, stored as a PDF of its own.
+     */
+    signatureCard?: SignatureCardData | null;
     signers: SignerRecord[];
     sourcePdf: StorageObjectRef;
   },
@@ -1900,12 +1925,17 @@ export async function finalizeEnvelope(
     signedRevision?: Uint8Array;
     storageService?: StorageService;
   } = {},
-): Promise<FinalizedEnvelopeArtifacts> {
+): Promise<
+  FinalizedEnvelopeArtifacts & { signatureCard: StoredSealedPdf | null }
+> {
   const generatedAt = Math.floor(Date.now() / 1000);
   const storageIdentity = {
     envelopeId: input.envelope.id,
     userId: input.envelope.userId,
   };
+  const signatureCardData = input.signatureCard
+    ? { ...input.signatureCard, completedAt: generatedAt }
+    : null;
   const signedPdfBytes = signedRevision
     ? await finishSignerSignedPdf(signedRevision)
     : await renderFinalizedEnvelopePdf(
@@ -1916,6 +1946,7 @@ export async function finalizeEnvelope(
           envelope: input.envelope,
           fields: input.fields,
           pages: input.pages,
+          signatureCard: signatureCardData,
           signers: input.signers,
           sourcePdfKey: input.sourcePdf.key,
         },
@@ -1934,6 +1965,7 @@ export async function finalizeEnvelope(
   let signedPdf: StoredSealedPdf | null = null;
   let certificate: StoredSealedPdf | null = null;
   let recipientCertificate: StoredSealedPdf | null = null;
+  let signatureCard: StoredSealedPdf | null = null;
 
   try {
     signedPdf = {
@@ -1945,6 +1977,25 @@ export async function finalizeEnvelope(
       body: signedPdfBytes,
       sha256: signedPdfSha256,
     };
+
+    // Pages added after a signer's own signature would invalidate it, so
+    // a provider-signed document gets its card as a separate sealed PDF.
+    if (signedRevision && signatureCardData) {
+      const signatureCardBytes = await renderSignatureCardPdf(
+        signatureCardData,
+        { seal: seal ?? defaultSealer, storageService },
+      );
+
+      signatureCard = {
+        ...(await storageService.putObject({
+          body: signatureCardBytes,
+          contentType: "application/pdf",
+          key: buildEnvelopeSignatureCardKey(storageIdentity),
+        })),
+        body: signatureCardBytes,
+        sha256: sha256Hex(signatureCardBytes),
+      };
+    }
 
     certificate = await storeEnvelopeCertificatePdf(
       {
@@ -1991,6 +2042,7 @@ export async function finalizeEnvelope(
       certificate,
       generatedAt,
       recipientCertificate,
+      signatureCard,
       signedPdf,
     };
   } catch (error) {
@@ -2005,6 +2057,13 @@ export async function finalizeEnvelope(
         ? [
             storageService
               .deleteObject(recipientCertificate.key)
+              .catch(() => undefined),
+          ]
+        : []),
+      ...(signatureCard
+        ? [
+            storageService
+              .deleteObject(signatureCard.key)
               .catch(() => undefined),
           ]
         : []),

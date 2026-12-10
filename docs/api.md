@@ -153,6 +153,13 @@ Things to know:
   `accessCode` and `requireEmailCode: true` add the same extra checks the web
   app offers. On a Part 11 install, give each signer a `signatureMeaning`
   (`approval`, `review`, `responsibility` or `authorship`) before sending.
+- **Language and signature card.** `signerLanguage` (`en` or `pl`, `en` when
+  left out) sets the language signers see and receive; see
+  [Signer language](signer-language.md). `signatureCard` (`true` when left
+  out) adds the [signature card](signature-card.md). A signer has a `kind`,
+  `person` (the default) or `representative`; a representative needs
+  `organizationName`, and may have an `organizationRole`. These are set when
+  the envelope is made and are not part of the envelope the API returns.
 - **Fields** are placed on a page by fractions of its width and height from
   its top left corner: `"x": 0.1, "y": 0.8` is 10% in from the left and 80%
   down. Types: `signature`, `initials`, `date`, `name` (filled in with the
@@ -284,6 +291,7 @@ To know when something happens without asking again and again, use
 | `GET /api/v1/envelopes/{id}/events`                         | read   | The audit trail, oldest first.                                                                                                                                                                          |
 | `GET /api/v1/envelopes/{id}/files/signed`                   | read   | The signed PDF.                                                                                                                                                                                         |
 | `GET /api/v1/envelopes/{id}/files/certificate`              | read   | The certificate of completion.                                                                                                                                                                          |
+| `GET /api/v1/envelopes/{id}/files/signature-card`           | read   | The separate signature card PDF, for a completed envelope signed with an advanced or qualified provider signature. For simple signatures the card is the last page of `signed`.                         |
 | `POST /api/v1/uploads`                                      | write  | An upload URL for a PDF over 4 MB.                                                                                                                                                                      |
 | `GET /api/v1/templates`                                     | read   | Saved templates, with their roles in signing order.                                                                                                                                                     |
 | `POST /api/v1/templates/{id}/envelopes`                     | write  | An envelope from a template: `title`, `signers` (`name`, `email`, and `signatureMeaning` on Part 11 installs, one per role in order), and optionally `metadata` and `send`. Takes an `Idempotency-Key`. |

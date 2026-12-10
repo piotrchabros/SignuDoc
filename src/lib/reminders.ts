@@ -29,12 +29,12 @@ import {
   isEmailNotConnectedError,
   type EmailService,
 } from "./services/email.ts";
-import {
-  buildDeadlineLine,
-  describeRequestedAction,
-} from "./services/signing-invitation-email.ts";
+import { buildDeadlineLine } from "./services/signing-invitation-email.ts";
 import { isEmbeddedEnvelope } from "./embedding.ts";
 import { withUserEmailLegalFooter } from "./services/email-legal-footer.ts";
+import { parseSignerLanguage, type SignerLanguage } from "./i18n/languages.ts";
+import { signerMessages } from "./i18n/signer-messages/index.ts";
+import { quoteEmailTitle } from "./services/signer-emails.ts";
 import {
   formatReminderAvailableAt,
   getManualNudgeAvailableAt,
@@ -50,6 +50,7 @@ type ReminderEnvelopeRow = {
   delivery: "email" | "embedded";
   expiresAt: number | null;
   id: string;
+  signerLanguage: SignerLanguage;
   ownerEmail: string;
   ownerName: string | null;
   reminderIntervalDays: number | null;
@@ -95,6 +96,7 @@ type PersistedReminder = {
   envelopeId: string;
   envelopeTitle: string;
   issuedLink: IssuedSigningLink;
+  language: SignerLanguage;
   nextAvailableAt: number;
   previousEnvelopeUpdatedAt: number;
   previousSigner: Pick<
@@ -172,6 +174,7 @@ async function getReminderEnvelope(
         e.status,
         e.delivery,
         e.expires_at AS "expiresAt",
+        e.signer_language AS "signerLanguage",
         e.reminder_interval_days AS "reminderIntervalDays",
         e.updated_at AS "updatedAt",
         u.email AS "ownerEmail",
@@ -249,6 +252,7 @@ function buildReminderEmail(input: {
   envelopeTitle: string;
   expiresAt?: number | null;
   kind: ReminderRequest["kind"];
+  language?: SignerLanguage;
   senderName: string;
   signerEmail: string;
   signerName: string;
@@ -256,33 +260,51 @@ function buildReminderEmail(input: {
   signingUrl: string;
 }) {
   const automatic = input.kind === "automatic";
-  const action = describeRequestedAction(input.signerRole);
+  const language = input.language ?? "en";
+  const m = signerMessages("emails", language);
+  const approver = input.signerRole === "approver";
+  const linkText = m.requestLinkText(approver);
+  const textTitle = quoteEmailTitle(input.envelopeTitle, language);
   const subject = automatic
-    ? `Reminder: ${input.senderName} is waiting for your ${action.noun} on "${input.envelopeTitle}"`
-    : `${input.senderName} sent you a reminder to ${action.verb} "${input.envelopeTitle}"`;
+    ? m.reminderSubjectAutomatic(input.senderName, textTitle, approver)
+    : m.reminderSubjectManual(input.senderName, textTitle, approver);
   const introLine = automatic
-    ? `${input.senderName} is still waiting for your ${action.noun} on "${input.envelopeTitle}", sent through ${input.branding.productName}.`
-    : `${input.senderName} sent you a reminder to ${action.verb} "${input.envelopeTitle}" through ${input.branding.productName}.`;
-  const deadlineLine = buildDeadlineLine(input.expiresAt);
+    ? m.reminderIntroAutomatic(
+        input.senderName,
+        textTitle,
+        input.branding.productName,
+        approver,
+      )
+    : m.reminderIntroManual(
+        input.senderName,
+        textTitle,
+        input.branding.productName,
+        approver,
+      );
+  const deadlineLine = buildDeadlineLine(input.expiresAt, language);
+  const noAccountLine = m.requestNoAccount(
+    input.branding.productName,
+    approver,
+  );
   const textBody = [
-    `Hi ${input.signerName},`,
+    m.greeting(input.signerName),
     "",
     introLine,
     "",
-    `${action.linkText} here:`,
+    m.requestLinkLead(linkText),
     input.signingUrl,
     ...(deadlineLine ? ["", deadlineLine] : []),
     "",
-    `You do not need a ${input.branding.productName} account to ${action.accountLine}.`,
-    "If you receive a newer invitation or reminder link, use the newest one.",
+    noAccountLine,
+    m.requestNewestLink,
   ].join("\n");
   const htmlBody = [
-    `<p>Hi ${escapeHtml(input.signerName)},</p>`,
+    `<p>${m.greeting(escapeHtml(input.signerName))}</p>`,
     `<p>${escapeHtml(introLine)}</p>`,
-    `<p><a href="${escapeHtml(input.signingUrl)}">${escapeHtml(action.linkText)}</a></p>`,
+    `<p><a href="${escapeHtml(input.signingUrl)}">${escapeHtml(linkText)}</a></p>`,
     deadlineLine ? `<p>${escapeHtml(deadlineLine)}</p>` : "",
-    `<p>You do not need a ${escapeHtml(input.branding.productName)} account to ${action.accountLine}.</p>`,
-    "<p>If you receive a newer invitation or reminder link, use the newest one.</p>",
+    `<p>${escapeHtml(noAccountLine)}</p>`,
+    `<p>${m.requestNewestLink}</p>`,
   ].join("");
   const legalFooter = withUserEmailLegalFooter(
     {
@@ -290,6 +312,7 @@ function buildReminderEmail(input: {
       textBody,
     },
     input.branding,
+    { language },
   );
 
   return {
@@ -532,6 +555,7 @@ async function persistReminder(
       envelopeId,
       envelopeTitle: persistedEnvelope.title,
       issuedLink,
+      language: parseSignerLanguage(persistedEnvelope.signerLanguage),
       nextAvailableAt: getManualNudgeAvailableAt(dispatchedAt),
       previousEnvelopeUpdatedAt: persistedEnvelope.updatedAt,
       previousSigner: {
@@ -577,6 +601,7 @@ async function deliverReminder(
           envelopeTitle: persisted.envelopeTitle,
           expiresAt: persisted.envelopeExpiresAt,
           kind,
+          language: persisted.language,
           senderName: persisted.senderName,
           signerEmail: persisted.signerEmail,
           signerName: persisted.signerName,

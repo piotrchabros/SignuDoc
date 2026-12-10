@@ -4,6 +4,8 @@ These are starting documents for an organization that wants to use SignuDoc for 
 
 > **This is not legal or regulatory advice.** SignuDoc's maintainers do not validate your install, and nothing here says that an install meets Part 11. Whether yours does depends on how you validate it, run it, and control it. Ask your quality and regulatory people, and a lawyer when it matters.
 
+> **Signature card.** The signed PDF may end with a signature card page that lists each signer, with times in UTC. Its text follows the envelope's signer language, but the signature meaning text stays in English. See [Signature card](../signature-card.md).
+
 ## What SignuDoc does and what you do
 
 SignuDoc provides the software controls in **Part 11 mode**, which an administrator turns on under Settings. The rest is yours.

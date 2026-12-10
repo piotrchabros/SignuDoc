@@ -5,14 +5,14 @@ import { VerifyForm } from "@/components/verify/verify-form";
 
 export const metadata: Metadata = {
   description:
-    "Check that a signed PDF or audit certificate is exactly the file this site produced.",
+    "Check that a signed PDF, audit certificate or signature card is exactly the file this site produced.",
   title: "Verify a document",
 };
 
 export default function VerifyPage() {
   return (
     <PublicDocumentShell
-      description="Check that a signed PDF or audit certificate is exactly the file this site produced when signing finished. Any change to the file, however small, gives a different fingerprint."
+      description="Check that a signed PDF, audit certificate or signature card is exactly the file this site produced when signing finished. Any change to the file, however small, gives a different fingerprint."
       title="Verify a document"
     >
       <div className="mx-auto w-full max-w-[52rem] space-y-8">

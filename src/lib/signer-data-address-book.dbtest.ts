@@ -47,7 +47,14 @@ test("a signer's address book entries are exported, then erased", async () => {
 
   await createContact(
     first.id,
-    { company: "Acme", email, name: "Sam Signer", phone: "+1 555 0100" },
+    {
+      company: "Acme",
+      email,
+      kind: "representative",
+      name: "Sam Signer",
+      organizationRole: "Procurement lead",
+      phone: "+1 555 0100",
+    },
     database,
   );
   await createContact(
@@ -72,6 +79,23 @@ test("a signer's address book entries are exported, then erased", async () => {
     exported.addressBook.every(
       (entry) => typeof entry.savedAt === "number" && entry.savedAt > 0,
     ),
+  );
+
+  // Each entry says whether the signer was saved as a person or as someone
+  // who represents an organization.
+  assert.deepEqual(
+    exported.addressBook
+      .map((entry) => [
+        entry.ownerEmail,
+        entry.kind,
+        entry.organizationName,
+        entry.organizationRole,
+      ])
+      .sort(),
+    [
+      [first.email, "representative", "Acme", "Procurement lead"],
+      [second.email, "person", null, null],
+    ].sort(),
   );
 
   await eraseSignerData(email, email, database);

@@ -2,6 +2,7 @@ import { cookies, headers } from "next/headers";
 
 import { SigningShell } from "@/components/signing/signing-shell";
 import { getDb } from "@/lib/db/connection";
+import type { SignerLanguage } from "@/lib/i18n/languages";
 import {
   getClientIpAddress,
   getRequestUserAgent,
@@ -39,6 +40,7 @@ export default async function SignPage({
     | "expired"
     | "voided"
     | undefined;
+  let language: SignerLanguage | undefined;
   let record: Awaited<ReturnType<typeof getSigningPayloadForToken>> | null =
     null;
   let verification: SigningVerificationState | null = null;
@@ -63,6 +65,7 @@ export default async function SignPage({
       verification = error.details;
     } else if (error instanceof SigningAccessError) {
       initialState = error.state;
+      language = error.language;
     } else {
       initialState = "error";
     }
@@ -72,6 +75,7 @@ export default async function SignPage({
     <SigningShell
       initialState={initialState}
       key={token}
+      language={language}
       record={record ?? undefined}
       signatureProblem={signatureProblem}
       token={token}

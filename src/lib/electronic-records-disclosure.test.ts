@@ -3,6 +3,8 @@ import { test } from "node:test";
 
 import {
   buildDisclosureSections,
+  CONSENT_STATEMENT,
+  consentStatement,
   buildElectronicRecordsDisclosure,
   DISCLOSURE_MAX_LENGTH,
   disclosureSectionsAsText,
@@ -174,4 +176,39 @@ test("the standard text saved unchanged is stored as no custom text", () => {
   );
   assert.equal(toStoredCustomDisclosure("Our words."), "Our words.");
   assert.equal(toStoredCustomDisclosure("   "), null);
+});
+
+test("the Polish built-in disclosure has its own version and statement", () => {
+  const sections = buildElectronicRecordsDisclosure(party, "pl");
+
+  assert.equal(sections.length, 5);
+  assert.deepEqual(buildDisclosureSections(party, null, "pl"), sections);
+  assert.equal(
+    getDisclosureVersion(null, "pl"),
+    `${ELECTRONIC_RECORDS_DISCLOSURE_VERSION}-pl`,
+  );
+  assert.equal(
+    getDisclosureVersion(null, "en"),
+    ELECTRONIC_RECORDS_DISCLOSURE_VERSION,
+  );
+  assert.notDeepEqual(sections, buildElectronicRecordsDisclosure(party, "en"));
+
+  const text = disclosureSectionsAsText(sections);
+
+  assert.match(text, /Acme Corp \(help@acme\.com\)/);
+  assert.match(text, /Dokumenty i podpisy elektroniczne/);
+  assert.match(consentStatement("pl"), /PDF/);
+  assert.equal(consentStatement("en"), CONSENT_STATEMENT);
+  assert.notEqual(consentStatement("pl"), CONSENT_STATEMENT);
+});
+
+test("a custom disclosure keeps its text and version in any language", () => {
+  assert.deepEqual(
+    buildDisclosureSections(party, "Write to {contact}.", "pl"),
+    [{ heading: "", text: "Write to Acme Corp (help@acme.com)." }],
+  );
+  assert.equal(
+    getDisclosureVersion("Our words.", "pl"),
+    getDisclosureVersion("Our words.", "en"),
+  );
 });

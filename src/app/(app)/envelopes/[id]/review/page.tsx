@@ -19,10 +19,9 @@ export default async function ReviewPage({ params }: ReviewPageProps) {
 
   try {
     const session = await getAuthSession();
-    const database = getDb();
 
     reviewRecord = session
-      ? await getReviewEnvelopeDataForUser(session.user.id, id, database)
+      ? await getReviewEnvelopeDataForUser(session.user.id, id, getDb())
       : null;
   } catch {
     initialState = "error";
@@ -43,6 +42,8 @@ export default async function ReviewPage({ params }: ReviewPageProps) {
       envelopeId={id}
       initialState={initialState}
       key={id}
+      signatureCard={reviewRecord?.signatureCard}
+      signerLanguage={reviewRecord?.signerLanguage}
       record={reviewRecord ?? undefined}
     />
   );

@@ -4,6 +4,7 @@ import { SigningShell } from "@/components/signing/signing-shell";
 import { getDb } from "@/lib/db/connection";
 import { isEmbedOriginAllowed, openEmbedLink } from "@/lib/embedding";
 import { parseEmbedOrigin } from "@/lib/embed-origin";
+import type { SignerLanguage } from "@/lib/i18n/languages";
 import { getClientIpAddress } from "@/lib/security/request";
 import {
   SigningAccessError,
@@ -63,6 +64,7 @@ export default async function EmbedSignPage({
     | "expired"
     | "voided"
     | undefined;
+  let language: SignerLanguage | undefined;
   let record: Awaited<ReturnType<typeof getSigningPayloadForToken>> | null =
     null;
 
@@ -79,9 +81,11 @@ export default async function EmbedSignPage({
   } catch (error) {
     if (error instanceof SigningAccessError) {
       initialState = error.state;
+      language = error.language;
     } else if (error instanceof SigningVerificationRequiredError) {
       // Embedded envelopes are sent without extra checks.
       initialState = "error";
+      language = error.details.language;
     } else {
       initialState = "error";
     }
@@ -92,6 +96,7 @@ export default async function EmbedSignPage({
       embedOrigin={origin}
       initialState={initialState}
       key={token}
+      language={language}
       record={record ?? undefined}
       token={token}
     />
